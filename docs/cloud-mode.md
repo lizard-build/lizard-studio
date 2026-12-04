@@ -1,12 +1,12 @@
 # Cloud mode
 
-Status: design agreed on 2026-12-04, not built yet. Platform work is in LIZARD-202.
-
 In cloud mode, Studio's host runs in a sandbox on Lizard (lizard.build) instead of on the user's computer. The browser stays where it is: the agent still reads, clicks and types in the user's own tabs. The user installs only the extension, and turns keep running while the laptop sleeps.
+
+Studio runs either in the cloud or on this computer, and each keeps its own chats (`rkChatV2Cloud` and `rkChatV2`). Settings → Cloud switches between them; the panel reloads.
 
 ## How it fits together
 
-Every browser tool already runs in the extension: `browser-runtime.js` in the service worker drives tabs through `chrome.debugger`. The host only passes `browser` and `browserResult` frames along. So cloud mode swaps the pipe and keeps the frames.
+Every browser tool already runs in the extension: `browser-runtime.js` in the service worker drives tabs through `chrome.debugger`. The host only passes `browser` and `browserResult` frames along. Cloud mode swaps the pipe and keeps the frames.
 
 ```
 Chrome service worker ──wss──► cloud-bridge.mjs (sandbox, port 8789, exposed)
@@ -17,78 +17,63 @@ Chrome service worker ──wss──► cloud-bridge.mjs (sandbox, port 8789, e
                               mcp-browser.mjs ──TCP 127.0.0.1
 ```
 
-- The extension always dials out. Nothing listens on the user's computer. The bridge checks the exposed port's token and a bridge key: 32 random bytes the extension makes at setup and writes into the sandbox.
-- The bridge is `sandbox/ide-bridge.mjs` from lizard-ide-backend, moved here as `src/host/cloud-bridge.mjs`. It forwards `browser` frames to the extension instead of refusing them. Lizard IDE keeps using it with the browser turned off.
-- Where a chat runs is a per-chat setting, like its agent: this computer or the cloud. The worker holds both pipes (native messaging and the WebSocket), routes by chat id, and answers each `browser` frame on the pipe it came from, so request ids never clash.
-- The worker sends a keepalive every 20 s. Since Chrome 116, WebSocket traffic keeps an MV3 worker alive, and the manifest already requires 116.
+| File | Job |
+|---|---|
+| `src/cloud.js` | Worker. Lizard sign-in, cloud setup, and `StudioCloud.connectHost()`: a port that looks like `chrome.runtime.connectNative` but talks to the bridge over a WebSocket. |
+| `src/session-runtime.js` | Takes its host port from `connectHost()`; refuses browser calls when the user turned browser access off; marks chats that finished while the browser was away. |
+| `src/panel/cloud-panel.js` | Panel. Cloud setup screens, Settings → Cloud, the status chip, the cloud folder picker, downloads. |
+| `src/host/cloud-bridge.mjs` | Sandbox. Links the extension to the host daemon; pauses the sandbox when idle; keeps its lifetime; files and folders for the panel. |
+| `src/host/cloud-setup.sh` | Sandbox. Moves agent state onto the volume, installs the host from npm, starts the bridge. |
+
+The extension always dials out; nothing listens on the user's computer. The bridge checks the exposed port's token and a bridge key (on the volume). The worker sends a keepalive every 20 s: since Chrome 116, WebSocket traffic keeps an MV3 worker alive.
 
 ## Setup
 
-1. **Sign in with Lizard.** OAuth with PKCE through `chrome.identity.launchWebAuthFlow`. The client id is a metadata document at `https://lizard.build/studio/oauth/client.json` that lists `https://<extension id>.chromiumapp.org/` for the store id and the unpacked id. This needs the `identity` permission, which shows no install warning. Access tokens live 1 hour; refresh tokens live 90 days and rotate, and reusing an old one revokes the whole chain. Only the worker refreshes, one request at a time, and keeps the refresh token in `chrome.storage.local`.
-2. **Workspace and project "Lizard Studio"**, in us-east-1 only. Found by saved id, then by name, else created. The plan belongs to the user, so the new workspace bills the owner's Lizard Pro. A workspace of its own means no teammate can run commands in the box that drives the user's browser, the agent sign-in stays private, and the box does not take a slot in the user's other workspaces.
-3. **Size.** Small, Medium, Large or Big; Big by default. Nano and Mini are left out: Nano takes no volume, and Mini is too tight for Claude Code. On the trial only Small is open, and a trial sandbox lives up to an hour, so Studio starts a new one on the same volume when it goes.
-4. **Persistent volume first** (50 GB), **then the sandbox with it**: `timeoutMs: 0`, `withSessionKey: true`, metadata `lizardStudio: "host"`. A volume attaches only at create, so Studio never makes a sandbox without it.
-5. **`setup.sh`** installs the host from npm at the version the panel expects, installs the bridge, bind-mounts the home folder from the volume, reinstalls recorded apt packages, starts the bridge and exposes port 8789.
-6. **Claude sign-in** runs `/login` inside the sandbox: the user opens Claude's page and pastes the code. The sign-in lands in the home folder on the volume. Signing in through the project's Agents page needs the platform to accept Studio's OAuth client on those routes; that is optional for now.
+1. **Sign in with Lizard.** OAuth with PKCE through `chrome.identity.launchWebAuthFlow` (the `identity` permission shows no install warning). The client id is `https://lizard.build/studio/oauth/client.json`, served by lizard-client from `public/studio/oauth/client.json`; it lists the redirect URIs of the store build (`kgbaeoalmkabpoglpjcdmppdmcipfdeh`) and the unpacked build (`nhcgkijjijdinhldjohkmbbgjokobecd`). Access tokens live 1 hour; refresh tokens rotate and live 90 days. Only the worker refreshes, one request at a time.
+2. **Size.** Small, Medium, Large or Big; Big by default. A trial account gets Small only (the trial caps a sandbox at 4 vCPU and an hour of life; Studio then starts a new one on the same volume).
+3. **Workspace and project "Lizard Studio"** in us-east-1, found by saved id, then by name, else created. A workspace of its own means no teammate can run commands in the box that drives the user's browser.
+4. **Persistent volume `studio-data`** (50 GB, `getOrCreate`), **then the sandbox** with it: template `claude`, `timeoutMs` 2 h with `onTimeout: "pause"`, `withSessionKey`, metadata `lizardStudio: "host"`. A volume attaches only at create, so Studio never makes a sandbox without it. A 409 `volume_attached` clears within minutes (`firecracker-sweep`); Studio retries for 7.
+5. **`cloud-setup.sh`** through Lizard's exec API: the worker unpacks the newest `@lizard-build/lizard-studio-host` from npm in the sandbox and runs its `cloud-setup.sh ensure <sandbox id>`. It prints the bridge key; the worker then exposes port 8789 and connects.
+6. **Claude sign-in** is Studio's usual `/login`: the host runs `claude auth login`, the panel shows the link, the user pastes the code. The sign-in lands in `~/.claude` on the volume.
+
+From then on, opening the panel takes one GET (sandbox status) and a WebSocket: about 2–3 s. A paused sandbox wakes in about 10 s (resume, setup again, connect).
 
 ## What lives on the volume
 
-The volume mounts at `/workspace`. Anything not listed here may be lost when Studio replaces a broken sandbox.
+`cloud-setup.sh` links these from the home folder to `/workspace/.studio/home`: `.claude`, `.claude.json`, `.codex`, `.ssh`, `.config/gh`, `.npm`, `.gitconfig`, `.bash_history`. Code lives in `/workspace/<folders>`. `/workspace/.studio/state` holds the bridge key, `config.json` (sandbox id, idle minutes) and `chats.json` (when each chat's turn ended). Package names in `/workspace/.studio/apt-packages` are installed again on a new sandbox.
 
-| Path | Holds |
-|---|---|
-| `/workspace/<folders>` | code |
-| `/workspace/.studio/home` | the whole home folder, bind-mounted at each boot: `~/.claude` (chats, transcripts, sign-in), `~/.codex`, git and gh config, `~/.ssh`, `~/.npm`, `~/.local`, shell history |
-| `/workspace/.studio/inbox/<chat>` | files the user sent |
-| `/workspace/.studio/state` | `chats.json` (turn ends for the unread badge), bridge key, `apt-packages` |
-
-A sandbox death loses running processes, dev servers, `/tmp`, Docker images and the last unwritten lines of a turn in flight. The volume is a disk image on one server, so a nightly job copies `/workspace` (without `node_modules` and caches) to Managed Object Storage.
+A sandbox death loses running processes, `/tmp`, Docker images and the last unwritten lines of a turn in flight.
 
 ## Lifecycle
 
-- **One sandbox per user** serves every cloud chat. Studio never deletes it. The one exception: a sandbox that fails to resume twice. Then Studio deletes it, waits for the volume to free up (a 409 `volume_attached` clears within about 6 minutes, when `firecracker-sweep` releases it), and creates a new one of the same size on the same volume.
-- **Pause.** The bridge pauses its own sandbox with the session key after 30 minutes with no turn, no shell command and no browser connected. A dev server running in the background does not count. A watchdog restarts the bridge, or pauses the box if it can't.
-- **Platform guard.** With `onTimeout: "pause"` (LIZARD-202), the end of a sandbox's lifetime pauses it instead of deleting it. The bridge keeps the deadline 2 hours ahead, so a box whose bridge and watchdog both hang still pauses within 2 hours.
-- **Laptop closed.** Turns go on. Browser calls fail at once with the existing "Browser disconnected" error, and the agent carries on with other work. The bridge writes each turn's end to `chats.json`. When Chrome wakes, the worker resumes the sandbox in the background only if a turn was running when the connection dropped, then marks the finished chats unread. Otherwise the sandbox stays paused until the panel opens.
-- **Questions while away.** A turn that waits 30 minutes for the user's answer with no browser connected is stopped cleanly, and the question stays in the chat.
-- **Changing size.** `POST /api/sandboxes/:id/resize`: a running sandbox pauses with its files and comes back at the new size, which ends its processes; a paused one takes the new size at its next resume. Studio waits for running chats to finish unless the user picks "Switch now". The platform opens resize per account (`sandbox_resize_user_ids`); without it, Studio replaces the sandbox on the same volume.
-- **Two browsers.** One browser holds the bridge at a time. A newer one takes over, and the bridge closes the old one with code 4009.
+- **One sandbox per user**, never deleted by Studio except one that cannot start (crashed and won't resume, or gone): Studio then creates a new one on the same volume.
+- **Idle pause.** The bridge pauses its own sandbox with its session key after 30 minutes (Settings → Cloud: 15 min to 2 h, or never) with no turn, no composer shell command and no extension connected. A turn waiting for an answer nobody can give is stopped first; its question stays in the chat.
+- **Guard.** The bridge sets the lifetime to 2 hours with `onTimeout: "pause"` and renews it every hour. If the bridge dies, the platform pauses the sandbox within 2 hours. The bridge runs under a shell loop that restarts it.
+- **Laptop closed.** Turns go on. Browser calls fail at once with a clear error and the agent continues without the browser. When the panel connects again, the worker reads `chats.json` through the bridge (`cloudHello`) and marks chats that finished meanwhile as unread.
+- **Changing size** (Settings → Cloud) calls `POST /api/sandboxes/:id/resize`: the sandbox restarts at the new size; files and chats stay.
+- **Two browsers.** One holds the bridge; a newer connection takes over (close code 4009). The older one shows "Cloud chats are open elsewhere" with Take back, and does not reconnect on its own.
 
 ## Files
 
-- **Sending.** The composer works as it does now. Text goes into the prompt and images go as images; any other file goes through `stashFile` over the WebSocket in 1 MB chunks and lands in `/workspace/.studio/inbox/<chat>/`, up to 1 GB. A dropped folder goes file by file, skipping `node_modules`, `.git` and `.DS_Store`.
-- **Getting files back.** A path in an answer opens a menu: Download, Preview, Copy path. Download streams the file over the WebSocket into a Blob and saves it with `<a download>`, so the extension needs no `downloads` permission (that one shows a warning, and Chrome would turn the extension off until the user approves it again).
-- **Web pages.** `browser_upload_file` already reads the file where the relay runs and streams it to the page (up to 25 MB). A download the agent starts in the page lands on the user's computer, out of the agent's reach, so cloud mode adds `browser_fetch_file(url, path)`: the worker fetches the URL inside the page, with its cookies, and streams the bytes to the sandbox.
+- **Sending.** The composer works as on this computer: binary attachments go through `stashFile` (up to 32 MB) and land in the host's folder in the sandbox.
+- **Getting files back.** In cloud mode a click on a path in an answer downloads the file (up to 1 GB, in 512 KB chunks over the WebSocket) to the Downloads folder.
+- **Folders.** The folder button lists `/workspace`, clones a repository, makes a new folder, or takes a typed path.
 
 ## Security
 
-Whoever can run code in the sandbox can drive the user's signed-in browser. Locally the risk is the same, but this box is on the internet. The defences:
+Whoever can run code in the sandbox can drive the user's signed-in browser. The defences: a workspace of its own; two keys on the bridge port; "Cloud chats can use this browser" in Settings → Cloud (off: the worker refuses browser calls); Chrome's debugger bar; Sign out pauses the sandbox and drops the tokens.
 
-1. A workspace of its own, with no members. If a member appears, Studio warns and stops giving the cloud the browser.
-2. Two keys on the bridge port; the bridge key is compared with `timingSafeEqual`.
-3. "Cloud chats can use this browser" in Settings → Cloud. When it is off, the worker answers `browser` frames with an error.
-4. Chrome's debugger bar stays visible whenever a tab is being driven.
-5. Sign out revokes the refresh-token chain, closes the bridge and pauses the sandbox.
+## Testing
 
-## Platform facts this rests on (checked 2026-12-04)
+- `test/e2e/cloud-mode.html?cloud=<signedout|trial|setup|error|connected|settings>` draws the real cloud screens on the panel test bed.
+- `test/e2e/cloud-preview.html?screen=<id>` keeps the design mockups.
+- The live path was tested with the unpacked extension loaded into a separate headless Chrome (`Extensions.loadUnpacked` over `--remote-debugging-pipe` with `--enable-unsafe-extension-debugging`): the panel connected to a test sandbox in 3 s, and the agent's MCP relay in the sandbox opened a tab, read its text and took a screenshot in that Chrome.
 
-- Workspace, project and sandbox routes accept OAuth tokens. Agent sign-in routes (`routes/agents.ts`) and `/api/ide/agent-env` refuse them (`denyOAuthToken`).
-- Lizard has no idle auto-pause. The reaper deletes a sandbox past `expiresAt`, running or paused; LIZARD-202 adds `onTimeout: "pause"` (on `canary` as 1400f064, not in production yet).
-- `timeoutMs: 0` means no deadline at all since 5da37bcf; the old 596-hour stop is gone.
-- Big is 16 vCPU / 32 GB, $0.1296 an hour, paid plans only, US only. Pro runs 40 vCPU at once and up to 16 per sandbox.
-- A paused sandbox bills its used disk at about $0.14 per GB-month; a volume bills its full size.
+## Not built yet
 
-## Mockups
-
-`test/e2e/cloud-preview.html` draws every screen on the real panel code. Serve the repo root (`python3 -m http.server 8791`) and open `test/e2e/cloud-preview.html?screen=<id>`:
-
-`onboard-choice`, `onboard-size`, `onboard-pro` (trial), `onboard-setup`, `onboard-claude`, `newchat-where`, `chat`, `cloud-sheet`, `folder`, `files-send`, `files-get`, `away`, `states`, `settings-cloud`, `settings-size`, `size-confirm`.
-
-Headless Chrome never makes the viewport narrower than 500 px, so shoot at 500. It also never fires `requestAnimationFrame` under `--virtual-time-budget`, so the preview waits with timers.
-
-## Open items
-
-- LIZARD-202 into `main` and production; us-east-1 must be listed in `sandbox_fast_pause_regions`; `onTimeout` in Lizard CLI, Lizard SDK, Lizard MCP and the docs.
-- `sandbox_resize_user_ids` open for Studio users.
-- Host Studio's OAuth client document on lizard.build.
-- Optional: accept Studio's OAuth client on the agent sign-in routes and agent-env.
+- Waking the sandbox in the background when Chrome starts, to mark finished chats before the panel opens.
+- Larger uploads (over 32 MB) and folder upload from this computer.
+- `browser_fetch_file` for downloads the agent starts on a web page.
+- A nightly copy of `/workspace` to Managed Object Storage.
+- Recording apt installs automatically (the replay list exists).
+- Running local and cloud chats side by side in one panel.

@@ -1,0 +1,580 @@
+"use strict";
+// Lizard Studio cloud mode, worker side (see docs/cloud-mode.md).
+//
+// In cloud mode the Studio host runs in one sandbox on Lizard instead of on this
+// computer. This file signs the user in with Lizard (OAuth + PKCE), sets the cloud up
+// (workspace and project "Lizard Studio", a persistent volume, the sandbox), keeps it
+// running, and hands session-runtime.js a port that looks like chrome.runtime's native
+// port but talks to the sandbox's bridge over a WebSocket. Browser tools still run here,
+// in this browser: the host's `browser` requests arrive on that port like any other.
+//
+// Exposes globalThis.StudioCloud.
+(function () {
+  const API = "https://lizard.build";
+  const CLIENT_ID = "https://lizard.build/studio/oauth/client.json";
+  const REGION = "us-east-1";
+  const NAME = globalThis.__STUDIO_CLOUD_NAME__ || "Lizard Studio";
+  const VOLUME = "studio-data";
+  const VOLUME_GB = 50;
+  const TEMPLATE = "claude";
+  const BRIDGE_PORT = 8789;
+  const LIFETIME_MS = 2 * 3600 * 1000;
+  const PING_MS = 20000;
+  const HOST_PKG = "@lizard-build/lizard-studio-host";
+  const STATE_KEY = "studioCloud";
+  const AUTH_KEY = "studioCloudAuth";
+  const STATUS_KEY = "studioCloudStatus";
+  // Sandbox sizes a Studio sandbox may use. Nano and Mini take no volume or are too
+  // small for Claude Code next to a dev server. Prices: $0.0162 per unit-hour.
+  const SIZES = {
+    small: { label: "Small", cpus: 2, memoryGb: 4, perHour: 0.0162 },
+    medium: { label: "Medium", cpus: 4, memoryGb: 8, perHour: 0.0324 },
+    large: { label: "Large", cpus: 8, memoryGb: 16, perHour: 0.0648 },
+    big: { label: "Big", cpus: 16, memoryGb: 32, perHour: 0.1296 },
+  };
+  const DEFAULT_SIZE = "big";
+
+  let state = {};
+  let auth = null;
+  let loaded = false;
+  const ready = new Promise((resolve) => {
+    chrome.storage.local.get([STATE_KEY, AUTH_KEY], (data) => {
+      void chrome.runtime.lastError;
+      state = data?.[STATE_KEY] || {};
+      auth = data?.[AUTH_KEY] || null;
+      loaded = true;
+      resolve();
+    });
+  });
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local") return;
+    if (changes[STATE_KEY]) state = changes[STATE_KEY].newValue || {};
+    if (changes[AUTH_KEY]) auth = changes[AUTH_KEY].newValue || null;
+  });
+
+  function saveState(patch) {
+    state = { ...state, ...patch };
+    for (const k of Object.keys(state)) if (state[k] === undefined) delete state[k];
+    return new Promise((resolve) => chrome.storage.local.set({ [STATE_KEY]: state }, () => { void chrome.runtime.lastError; resolve(); }));
+  }
+  function saveAuth(value) {
+    auth = value;
+    return new Promise((resolve) => {
+      if (value) chrome.storage.local.set({ [AUTH_KEY]: value }, () => { void chrome.runtime.lastError; resolve(); });
+      else chrome.storage.local.remove(AUTH_KEY, () => { void chrome.runtime.lastError; resolve(); });
+    });
+  }
+  let status = { phase: "idle" };
+  function setStatus(next) {
+    status = { ...next, at: Date.now() };
+    try { chrome.storage.session.set({ [STATUS_KEY]: status }); } catch (_) {}
+  }
+  function step(steps, name, value, state) {
+    const row = steps.find((s) => s.name === name);
+    if (row) Object.assign(row, { value: value ?? row.value, state });
+    setStatus({ phase: "setup", steps: steps.map((s) => ({ ...s })) });
+  }
+
+  const isCloud = () => state.mode === "cloud";
+  const storeKey = () => (isCloud() ? "rkChatV2Cloud" : "rkChatV2");
+  const browserAllowed = () => state.browserAccess !== false;
+
+  class CloudError extends Error {
+    constructor(message, code, status) { super(message); this.code = code; this.status = status; }
+  }
+
+  // ---- sign-in (OAuth 2.1, authorization code + PKCE) ---------------------------------
+
+  const b64url = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const randomText = (n) => b64url(crypto.getRandomValues(new Uint8Array(n)));
+  async function tokenRequest(form) {
+    const res = await fetch(API + "/oauth/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams(form).toString(),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.access_token) {
+      throw new CloudError(data.error_description || data.error || `Lizard sign-in answered ${res.status}`, data.error || "TOKEN_FAILED", res.status);
+    }
+    return { accessToken: data.access_token, refreshToken: data.refresh_token || null, expiresAt: Date.now() + (Number(data.expires_in) || 3600) * 1000 };
+  }
+  async function signIn() {
+    await ready;
+    const redirect = chrome.identity.getRedirectURL();
+    const verifier = randomText(48);
+    const challenge = b64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
+    const st = randomText(16);
+    const url = API + "/oauth/authorize?" + new URLSearchParams({
+      response_type: "code", client_id: CLIENT_ID, redirect_uri: redirect, state: st,
+      code_challenge: challenge, code_challenge_method: "S256", scope: "mcp",
+    });
+    const back = await chrome.identity.launchWebAuthFlow({ url, interactive: true });
+    const u = new URL(back);
+    if (u.searchParams.get("error")) throw new CloudError(u.searchParams.get("error_description") || u.searchParams.get("error"), "SIGN_IN_FAILED");
+    if (u.searchParams.get("state") !== st) throw new CloudError("Sign-in came back for another request. Try again.", "SIGN_IN_FAILED");
+    const code = u.searchParams.get("code");
+    if (!code) throw new CloudError("Lizard sent no sign-in code. Try again.", "SIGN_IN_FAILED");
+    await saveAuth(await tokenRequest({ grant_type: "authorization_code", code, redirect_uri: redirect, client_id: CLIENT_ID, code_verifier: verifier }));
+    const me = await api("GET", "/api/auth/me");
+    await saveState({ mode: "cloud", user: { id: me.id, username: me.username || me.githubLogin || "" }, takenOver: undefined, error: undefined });
+    return me;
+  }
+
+  // Refresh tokens rotate, and sending a used one revokes the whole chain: only one
+  // refresh may be in flight, and only the worker refreshes.
+  let refreshing = null;
+  async function accessToken({ force = false } = {}) {
+    if (!auth?.accessToken) throw new CloudError("Sign in with Lizard to use the cloud.", "SIGNED_OUT", 401);
+    if (!force && (!auth.expiresAt || auth.expiresAt - 60000 > Date.now())) return auth.accessToken;
+    if (!auth.refreshToken) {
+      if (!force && auth.expiresAt > Date.now()) return auth.accessToken;
+      await saveAuth(null);
+      throw new CloudError("Your Lizard sign-in expired. Sign in again.", "SIGNED_OUT", 401);
+    }
+    if (!refreshing) {
+      const used = auth.refreshToken;
+      refreshing = tokenRequest({ grant_type: "refresh_token", refresh_token: used, client_id: CLIENT_ID })
+        .then((next) => saveAuth({ ...next, refreshToken: next.refreshToken || used }))
+        .catch(async (e) => {
+          if (e.status === 400 || e.status === 401) {
+            await saveAuth(null);
+            throw new CloudError("Your Lizard sign-in expired. Sign in again.", "SIGNED_OUT", 401);
+          }
+          throw e;
+        })
+        .finally(() => { refreshing = null; });
+    }
+    await refreshing;
+    return auth.accessToken;
+  }
+
+  async function api(method, path, body, { timeoutMs = 60000, retried = false } = {}) {
+    const token = await accessToken();
+    let res;
+    try {
+      res = await fetch(API + path, {
+        method,
+        headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (e) {
+      throw new CloudError(e.name === "TimeoutError" ? "Lizard took too long to answer." : "Can't reach Lizard. Check your connection.", "NETWORK");
+    }
+    if (res.status === 401 && !retried && auth?.refreshToken) {
+      await accessToken({ force: true });
+      return api(method, path, body, { timeoutMs, retried: true });
+    }
+    const text = await res.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch (_) {}
+    if (!res.ok) {
+      if (res.status === 401) { await saveAuth(null); }
+      const message = (data && (data.message || data.error_description || (typeof data.error === "string" && data.error.length > 3 ? data.error : ""))) || `Lizard answered ${res.status}`;
+      throw new CloudError(message, (data && (data.code || data.error)) || "HTTP_" + res.status, res.status);
+    }
+    return data;
+  }
+
+  // ---- the cloud: workspace, project, volume, sandbox ----------------------------------
+
+  async function ensureWorkspace() {
+    const list = await api("GET", "/api/workspaces");
+    const all = Array.isArray(list) ? list : list?.workspaces || [];
+    let ws = all.find((w) => w.id === state.workspaceId)
+      || all.find((w) => w.name === NAME && (!state.user?.id || w.ownerId === state.user.id || w.owner_id === state.user.id));
+    if (!ws) ws = await api("POST", "/api/workspaces", { name: NAME });
+    await saveState({ workspaceId: ws.id, workspaceSlug: ws.slug || state.workspaceSlug });
+    return ws;
+  }
+  async function ensureProject(workspaceId) {
+    const list = await api("GET", "/api/projects");
+    const all = Array.isArray(list) ? list : list?.projects || [];
+    let p = all.find((x) => x.id === state.projectId)
+      || all.find((x) => x.name === NAME && (x.workspaceId || x.workspace_id) === workspaceId);
+    if (!p) p = await api("POST", "/api/projects", { name: NAME, workspaceId });
+    await saveState({ projectId: p.id, projectSlug: p.slug || state.projectSlug });
+    return p;
+  }
+  async function ensureVolume(projectId) {
+    const v = await api("POST", `/api/projects/${projectId}/volumes`, { name: VOLUME, sizeGb: VOLUME_GB, getOrCreate: true, region: REGION });
+    await saveState({ volumeId: v?.id || state.volumeId, volumeGb: v?.sizeGb || v?.size_gb || VOLUME_GB });
+    return v;
+  }
+  async function sandboxInfo(id) {
+    if (!id) return null;
+    try {
+      const sb = await api("GET", `/api/sandboxes/${id}`);
+      if (!sb || sb.deletedAt || ["deleted", "stopped", "terminated"].includes(sb.status)) return null;
+      return sb;
+    } catch (e) {
+      if (e.status === 404 || e.status === 410) return null;
+      throw e;
+    }
+  }
+  async function createSandbox(projectId) {
+    const size = SIZES[state.size] ? state.size : DEFAULT_SIZE;
+    const body = { projectId, template: TEMPLATE, size, region: REGION, timeoutMs: LIFETIME_MS, onTimeout: "pause",
+      volumeName: VOLUME, withSessionKey: true, metadata: { lizardStudio: "host" } };
+    const until = Date.now() + 7 * 60 * 1000;
+    for (;;) {
+      try {
+        const sb = await api("POST", "/api/sandboxes", body, { timeoutMs: 180000 });
+        await saveState({ sandboxId: sb.id, size, bridgeKey: undefined, host: undefined });
+        return sb;
+      } catch (e) {
+        // A volume stays attached a few minutes after its sandbox is gone; the platform frees it.
+        if (e.code === "volume_attached" && Date.now() < until) { await sleep(15000); continue; }
+        if (e.code === "TRIAL_SANDBOX_SIZE" || e.code === "SANDBOX_SIZE_NOT_ALLOWED" || e.code === "TRIAL_ON_TIMEOUT_PAUSE") {
+          throw new CloudError("This size needs Lizard Pro. Pick Small, or start Pro on lizard.build.", "NEEDS_PRO", e.status);
+        }
+        throw e;
+      }
+    }
+  }
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  async function waitRunning(id) {
+    const until = Date.now() + 4 * 60 * 1000;
+    for (;;) {
+      const sb = await sandboxInfo(id);
+      if (!sb) throw new CloudError("The sandbox is gone.", "SANDBOX_GONE");
+      if (sb.status === "running") return sb;
+      if (["crashed", "failed"].includes(sb.status)) throw new CloudError("The sandbox did not start.", "SANDBOX_DEAD");
+      if (Date.now() > until) throw new CloudError("The sandbox is taking too long to start.", "SANDBOX_SLOW");
+      await sleep(2000);
+    }
+  }
+  async function exec(id, script, timeoutS = 300) {
+    let r = await api("POST", `/api/sandboxes/${id}/exec`, { cmd: ["bash", "-c", script], timeoutMs: timeoutS * 1000 }, { timeoutMs: (timeoutS + 20) * 1000 });
+    if (r && r.operationId && r.exitCode == null) {
+      const until = Date.now() + (timeoutS + 30) * 1000;
+      while (Date.now() < until) {
+        await sleep(2000);
+        r = await api("GET", `/api/sandboxes/${id}/exec-operations/${r.operationId}`);
+        if (r && (r.exitCode != null || r.status === "done" || r.status === "failed")) break;
+      }
+    }
+    if ((r?.exitCode ?? 0) !== 0) throw new CloudError((r?.stderr || "").trim().split("\n").slice(-3).join(" ") || `Setup exited with code ${r?.exitCode}`, "SETUP_FAILED");
+    return r?.stdout || "";
+  }
+  // Unpacks the newest Studio host from npm in the sandbox and runs its cloud-setup.sh.
+  async function runSetup(id) {
+    const script = [
+      "set -e",
+      "t=$(mktemp -d)",
+      `u=$(curl -fsSL --retry 3 -m 30 https://registry.npmjs.org/${HOST_PKG}/latest | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).dist.tarball))')`,
+      'curl -fsSL --retry 3 -m 120 "$u" | tar xz -C "$t"',
+      `STUDIO_HOST_PKG="$t/package" bash "$t/package/src/host/cloud-setup.sh" ensure '${id}' '${API}'`,
+    ].join("\n");
+    const out = await exec(id, globalThis.__STUDIO_SETUP_SCRIPT__ ? await globalThis.__STUDIO_SETUP_SCRIPT__(id, API, api) : script, 300);
+    const key = /@@KEY@@([A-Za-z0-9_-]+)/.exec(out)?.[1];
+    if (!key) throw new CloudError("The sandbox didn't report its bridge key.", "SETUP_FAILED");
+    const hostVersion = /@@HOST@@(\S+)/.exec(out)?.[1] || "";
+    await saveState({ bridgeKey: key, hostVersion });
+    return key;
+  }
+  async function exposeBridge(id) {
+    const r = await api("POST", `/api/sandboxes/${id}/expose/${BRIDGE_PORT}`, {});
+    const hostname = r.hostname || (r.url ? new URL(r.url).hostname : `${id}-${BRIDGE_PORT}.sandbox.${REGION}.onlizard.com`);
+    const token = r.accessToken || (r.url ? new URL(r.url).searchParams.get("lizard_token") : "");
+    await saveState({ host: { hostname, token } });
+    return { hostname, token };
+  }
+  const bridgeURL = () => `wss://${state.host.hostname}/studio?k=${encodeURIComponent(state.bridgeKey)}&lizard_token=${encodeURIComponent(state.host.token || "")}`;
+
+  // Makes sure the sandbox runs and the bridge answers; returns the bridge's URL.
+  let ensuring = null;
+  function ensure(options) {
+    if (!ensuring) ensuring = doEnsure(options).finally(() => { ensuring = null; });
+    return ensuring;
+  }
+  async function doEnsure({ setup = false } = {}) {
+    await ready;
+    if (!auth?.accessToken) { setStatus({ phase: "signedOut" }); throw new CloudError("Sign in with Lizard to use the cloud.", "SIGNED_OUT"); }
+    if (!state.size) { setStatus({ phase: "chooseSize", trial: state.trial }); throw new CloudError("Pick a sandbox size.", "CHOOSE_SIZE"); }
+    const steps = [
+      { name: "Workspace and project", value: NAME, state: "wait" },
+      { name: "Persistent volume", value: `${VOLUME_GB} GB`, state: "wait" },
+      { name: "Sandbox", value: `${SIZES[state.size]?.label || "Big"} · ${REGION}`, state: "wait" },
+      { name: "Studio host", value: "", state: "wait" },
+    ];
+    const known = state.sandboxId && state.projectId;
+    let sb = known ? await sandboxInfo(state.sandboxId) : null;
+    if (!sb) {
+      step(steps, "Workspace and project", null, "run");
+      const ws = await ensureWorkspace();
+      await ensureProject(ws.id);
+      step(steps, "Workspace and project", null, "done");
+      step(steps, "Persistent volume", null, "run");
+      await ensureVolume(state.projectId);
+      step(steps, "Persistent volume", null, "done");
+      step(steps, "Sandbox", null, "run");
+      if (state.sandboxId) {
+        // A sandbox Studio knew is gone or broken: a new one takes the same volume.
+        try { await api("DELETE", `/api/sandboxes/${state.sandboxId}`); } catch (_) {}
+      }
+      sb = await createSandbox(state.projectId);
+      setup = true;
+    } else {
+      for (const s of steps.slice(0, 2)) s.state = "done";
+      step(steps, "Sandbox", null, "run");
+    }
+    if (sb.status === "paused" || sb.status === "pausing") {
+      setStatus({ phase: "waking" });
+      try { await api("POST", `/api/sandboxes/${sb.id}/resume`, {}, { timeoutMs: 180000 }); }
+      catch (e) { if (e.status !== 409) throw e; }
+      setup = true;
+    }
+    if (sb.status === "crashed") {
+      try { await api("POST", `/api/sandboxes/${sb.id}/resume`, {}, { timeoutMs: 180000 }); setup = true; }
+      catch (_) {
+        await saveState({ sandboxId: undefined });
+        return doEnsure({ setup: true });
+      }
+    }
+    try { sb = await waitRunning(sb.id); }
+    catch (e) {
+      if (e.code === "SANDBOX_DEAD" || e.code === "SANDBOX_GONE") {
+        await saveState({ sandboxId: undefined, brokenAt: Date.now() });
+        return doEnsure({ setup: true });
+      }
+      throw e;
+    }
+    step(steps, "Sandbox", null, "done");
+    if (setup || !state.bridgeKey) {
+      step(steps, "Studio host", null, "run");
+      await runSetup(sb.id);
+    }
+    const exposed = (sb.exposedPorts || []).some((p) => Number(p?.port ?? p) === BRIDGE_PORT);
+    if (!exposed || !state.host?.hostname) await exposeBridge(sb.id);
+    else if (sb.accessToken && state.host.token !== sb.accessToken) await saveState({ host: { ...state.host, token: sb.accessToken } });
+    step(steps, "Studio host", state.hostVersion || "", "done");
+    await saveState({ error: undefined });
+    return bridgeURL();
+  }
+
+  // ---- the port session-runtime.js uses --------------------------------------------
+
+  const ports = new Set();
+  function cloudPort() {
+    const listeners = { message: [], disconnect: [] };
+    let ws = null, closed = false, ping = null;
+    const queue = [];
+    const port = {
+      cloud: true,
+      postMessage(msg) {
+        if (closed) throw new Error("Attempting to use a disconnected port object");
+        if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg));
+        else queue.push(msg);
+      },
+      disconnect() {
+        if (closed) return;
+        closed = true;
+        if (ws) saveState({ lastSeenAt: Date.now() });
+        clearInterval(ping);
+        ports.delete(port);
+        try { ws?.close(1000, "closed"); } catch (_) {}
+      },
+      onMessage: { addListener: (fn) => listeners.message.push(fn) },
+      onDisconnect: { addListener: (fn) => listeners.disconnect.push(fn) },
+    };
+    const fail = (reason) => {
+      if (closed) return;
+      closed = true;
+      clearInterval(ping);
+      ports.delete(port);
+      port.error = reason;
+      for (const fn of listeners.disconnect) { try { fn(port); } catch (_) {} }
+    };
+    ports.add(port);
+    const open = (url) => new Promise((resolve, reject) => {
+      const socket = new WebSocket(url);
+      let opened = false;
+      socket.onopen = () => {
+        opened = true;
+        if (closed) { socket.close(1000); return; }
+        ws = socket;
+        for (const msg of queue.splice(0)) socket.send(JSON.stringify(msg));
+        socket.send(JSON.stringify({ type: "cloudHello" }));
+        socket.send(JSON.stringify({ type: "cloudConfig", idleMinutes: idleMinutes() }));
+        // WebSocket traffic keeps an MV3 worker alive (Chrome 116+).
+        ping = setInterval(() => { try { socket.send('{"type":"cloudPing"}'); } catch (_) {} }, PING_MS);
+        setStatus({ phase: "connected", size: state.size, sandboxId: state.sandboxId });
+        resolve();
+      };
+      socket.onmessage = (ev) => {
+        let msg = null;
+        try { msg = JSON.parse(ev.data); } catch (_) { return; }
+        for (const fn of listeners.message) { try { fn(msg); } catch (e) { console.error("[Studio cloud]", e); } }
+      };
+      socket.onerror = () => {};
+      socket.onclose = (ev) => {
+        if (!opened) { reject(new CloudError("Can't reach the Studio bridge.", "BRIDGE_UNREACHABLE")); return; }
+        if (ev.code === 4009) {
+          saveState({ takenOver: Date.now() });
+          setStatus({ phase: "takenOver" });
+          fail("Lizard Studio opened the cloud in another browser window.");
+          return;
+        }
+        saveState({ lastSeenAt: Date.now() });
+        if (!closed) setStatus({ phase: "reconnecting" });
+        fail(ev.reason || "The cloud connection closed.");
+      };
+    });
+    (async () => {
+      try {
+        await ready;
+        if (state.takenOver) { setStatus({ phase: "takenOver" }); throw new CloudError("Cloud chats are open in another browser.", "TAKEN_OVER"); }
+        let url = await ensure();
+        try { await open(url); }
+        catch (e) {
+          if (closed) return;
+          // The bridge may be down (an update, a crash): set it up again, once.
+          url = await ensure({ setup: true });
+          await open(url);
+        }
+      } catch (e) {
+        if (!["SIGNED_OUT", "CHOOSE_SIZE", "TAKEN_OVER"].includes(e.code)) {
+          setStatus({ phase: "error", code: e.code || "", message: e.message || String(e) });
+          saveState({ error: { message: e.message || String(e), code: e.code || "", at: Date.now() } });
+        }
+        fail(e.message || String(e));
+      }
+    })();
+    return port;
+  }
+  const idleMinutes = () => (Number.isFinite(state.idleMinutes) ? state.idleMinutes : 30);
+
+  // A port for session-runtime: the native host on this computer, or the cloud. Before the
+  // saved mode is read (a worker woken by the panel), a stand-in waits for it.
+  function connectHost() {
+    if (loaded) return isCloud() ? cloudPort() : chrome.runtime.connectNative("com.lizard.code");
+    const listeners = { message: [], disconnect: [] };
+    const queue = [];
+    let real = null, closed = false;
+    const proxy = {
+      postMessage(msg) { if (real) real.postMessage(msg); else if (!closed) queue.push(msg); },
+      disconnect() { closed = true; real?.disconnect(); },
+      onMessage: { addListener: (fn) => (real ? real.onMessage.addListener(fn) : listeners.message.push(fn)) },
+      onDisconnect: { addListener: (fn) => (real ? real.onDisconnect.addListener(fn) : listeners.disconnect.push(fn)) },
+    };
+    ready.then(() => {
+      if (closed) return;
+      try { real = isCloud() ? cloudPort() : chrome.runtime.connectNative("com.lizard.code"); }
+      catch (e) { for (const fn of listeners.disconnect) fn(proxy); return; }
+      proxy.cloud = !!real.cloud;
+      for (const fn of listeners.message) real.onMessage.addListener(fn);
+      for (const fn of listeners.disconnect) real.onDisconnect.addListener(() => fn(proxy));
+      for (const msg of queue.splice(0)) real.postMessage(msg);
+    });
+    return proxy;
+  }
+
+  // ---- what the panel asks for ---------------------------------------------------------
+
+  function publicState() {
+    const { mode, user, workspaceId, workspaceSlug, projectId, projectSlug, sandboxId, size, idleMinutes: idle, browserAccess,
+      volumeGb, hostVersion, takenOver, error, trial } = state;
+    return { mode: mode || "local", signedIn: !!auth?.accessToken, user, workspaceId, workspaceSlug, projectId, projectSlug, sandboxId,
+      size, idleMinutes: idle ?? 30, browserAccess: browserAccess !== false, volumeGb: volumeGb || VOLUME_GB, hostVersion,
+      takenOver: !!takenOver, error, trial: !!trial, sizes: SIZES, defaultSize: DEFAULT_SIZE, region: REGION, status };
+  }
+  async function deleteEverything() {
+    const errors = [];
+    if (state.sandboxId) { try { await api("DELETE", `/api/sandboxes/${state.sandboxId}`); } catch (e) { if (e.status !== 404) errors.push(e.message); } }
+    if (state.projectId && state.volumeId) {
+      for (let i = 0; i < 20; i++) {
+        try { await api("DELETE", `/api/projects/${state.projectId}/volumes/${state.volumeId}`); break; }
+        catch (e) { if (e.status === 404) break; if (e.code !== "volume_attached" || i === 19) { errors.push(e.message); break; } await sleep(15000); }
+      }
+    }
+    if (state.projectId) { try { await api("DELETE", `/api/projects/${state.projectId}`); } catch (e) { if (e.status !== 404) errors.push(e.message); } }
+    if (state.workspaceId) { try { await api("DELETE", `/api/workspaces/${state.workspaceId}`); } catch (e) { if (e.status !== 404) errors.push(e.message); } }
+    await saveState({ workspaceId: undefined, projectId: undefined, volumeId: undefined, sandboxId: undefined, bridgeKey: undefined, host: undefined, size: undefined, mode: "local" });
+    if (errors.length) throw new CloudError("Some cloud parts could not be deleted: " + errors.join("; "), "DELETE_PARTIAL");
+  }
+  function sendToBridges(msg) { for (const p of ports) { try { p.postMessage(msg); } catch (_) {} } }
+
+  // Returns { ok, state } or { ok:false, error, code }; `reset` tells the worker to drop its
+  // host connections so panels reconnect with the new setting.
+  async function handle(msg) {
+    await ready;
+    try {
+      switch (msg.action) {
+        case "state":
+          return { ok: true, state: publicState() };
+        case "signIn":
+          await signIn();
+          try {
+            const limits = await api("GET", "/api/sandboxes/limits");
+            await saveState({ trial: limits?.tier === "trial" });
+          } catch (_) {}
+          return { ok: true, state: publicState(), reset: true };
+        case "chooseSize": {
+          if (!SIZES[msg.size]) throw new CloudError("Unknown size", "BAD_SIZE");
+          await saveState({ size: msg.size, error: undefined });
+          return { ok: true, state: publicState(), reset: true };
+        }
+        case "resize": {
+          if (!SIZES[msg.size]) throw new CloudError("Unknown size", "BAD_SIZE");
+          if (state.sandboxId) await api("POST", `/api/sandboxes/${state.sandboxId}/resize`, { size: msg.size }, { timeoutMs: 180000 });
+          await saveState({ size: msg.size });
+          return { ok: true, state: publicState(), reset: !!state.sandboxId };
+        }
+        case "idle":
+          await saveState({ idleMinutes: Math.max(0, Math.min(1440, Number(msg.minutes) || 0)) });
+          sendToBridges({ type: "cloudConfig", idleMinutes: idleMinutes() });
+          return { ok: true, state: publicState() };
+        case "browserAccess":
+          await saveState({ browserAccess: !!msg.on });
+          return { ok: true, state: publicState() };
+        case "pause":
+          if (state.sandboxId) await api("POST", `/api/sandboxes/${state.sandboxId}/pause`, {});
+          setStatus({ phase: "paused" });
+          return { ok: true, state: publicState(), reset: true };
+        case "takeBack":
+          await saveState({ takenOver: undefined });
+          return { ok: true, state: publicState(), reset: true };
+        case "retry":
+          await saveState({ error: undefined });
+          return { ok: true, state: publicState(), reset: true };
+        case "useCloud":
+          await saveState({ mode: "cloud" });
+          return { ok: true, state: publicState(), reset: true };
+        case "useLocal":
+          await saveState({ mode: "local" });
+          return { ok: true, state: publicState(), reset: true };
+        case "signOut":
+          if (state.sandboxId) { try { await api("POST", `/api/sandboxes/${state.sandboxId}/pause`, {}); } catch (_) {} }
+          await saveAuth(null);
+          await saveState({ mode: "local", user: undefined });
+          return { ok: true, state: publicState(), reset: true };
+        case "deleteAll":
+          await deleteEverything();
+          return { ok: true, state: publicState(), reset: true };
+        default:
+          return { ok: false, error: "Unknown cloud action", code: "BAD_ACTION" };
+      }
+    } catch (e) {
+      return { ok: false, error: e.message || String(e), code: e.code || "", state: publicState() };
+    }
+  }
+
+  // Chats whose turn ended while this browser was away: the bridge's record against the
+  // last time a panel saw the cloud.
+  function finishedWhileAway(hello) {
+    const since = Number(state.lastSeenAt) || 0;
+    const out = [];
+    for (const [id, c] of Object.entries(hello?.chats || {})) if (c && c.lastResultAt > since) out.push(id);
+    saveState({ lastSeenAt: Number(hello?.now) || Date.now() });
+    return out;
+  }
+  function seen() { saveState({ lastSeenAt: Date.now() }); }
+
+  globalThis.StudioCloud = {
+    ready, isCloud, storeKey, browserAllowed, connectHost, handle, finishedWhileAway, seen, SIZES,
+    // For tests in Node and the e2e harness.
+    _test: { ensure, api, saveState, saveAuth, get state() { return state; } },
+  };
+})();

@@ -1,4 +1,4 @@
-importScripts("browser-runtime.js", "prefs-sync.js", "session-runtime.js");
+importScripts("browser-runtime.js", "cloud.js", "prefs-sync.js", "session-runtime.js");
 const prefsStore = StudioPrefsSync.createStore(chrome);
 
 // The worker owns native sessions, browser tools, and panel/toolbar routing.
@@ -481,6 +481,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       sendResponse({ ok: !!sendToPanels(sender.tab && sender.tab.windowId, { cmd: "addImage", dataUrl: msg.dataUrl }) });
       break;
   }
+});
+
+// Cloud mode (cloud.js): the panel's Settings → Cloud and setup screens ask the worker,
+// which holds the Lizard sign-in. A changed mode or a new sandbox drops the host
+// connections; panels reconnect to the right host.
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!msg || msg.type !== "studioCloud") return;
+  if (sender.id !== chrome.runtime.id || sender.url?.split(/[?#]/)[0] !== chrome.runtime.getURL("src/panel/panel.html")) return;
+  StudioCloud.handle(msg).then((result) => {
+    if (result?.reset) sessions.resetAll();
+    try { sendResponse(result); } catch (_) {}
+  });
+  return true;
 });
 
 // Snapshot the visible tab for the eyedropper's custom loupe. Returns a PNG data

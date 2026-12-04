@@ -4794,3 +4794,86 @@ button.model-item:focus-visible, button.mode-item:focus-visible, button.branch-i
 .ob-install-options > summary { color: var(--text-secondary); font-size: 12px; line-height: 1.5; cursor: pointer; text-align: center; }
 .ob-install-options > summary:hover { color: var(--text-primary); }
 .ob-install-options[open] > summary { margin-bottom: 18px; }
+
+/* ---- Cloud mode (cloud-panel.js) ------------------------------------------------
+   Studio's host in the user's Lizard sandbox. Text sizes 10 / 12 / 14 only. */
+.chat-onboarding .cloud-ob { display: none; }
+.chat-onboarding.cloud-mode .onboarding-steps,
+.chat-onboarding.cloud-mode .onboarding-content,
+.chat-onboarding.cloud-mode .onboarding-wait-btn { display: none; }
+.chat-onboarding.cloud-mode .cloud-ob { display: flex; flex-direction: column; align-items: center; justify-content: space-between; gap: 18px; width: 100%; max-width: 380px; height: 100%; padding: 32px 4px 20px; box-sizing: border-box; }
+.cloud-ob-content { display: flex; flex-direction: column; align-items: center; gap: 16px; width: 100%; overflow-y: auto; margin: auto 0; }
+.cloud-ob-actions { display: flex; flex-direction: column; align-items: stretch; gap: 10px; width: 100%; }
+.cloud-ob-card h2 { font-size: 14px; line-height: 20px; }
+.cloud-ob-card p { font-size: 12px; line-height: 18px; }
+.cloud-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  height: 36px; padding: 0 16px; border-radius: 8px; font-family: var(--font-family);
+  font-size: 14px; font-weight: 600; color: #fff; cursor: pointer; appearance: none; text-decoration: none;
+  background: rgba(16, 185, 129, 0.5); border: 1px solid #10b981;
+}
+.cloud-btn:hover:not(:disabled) { background: #10b981; }
+.cloud-btn.solid { background: #10b981; }
+.cloud-btn.small { height: 32px; padding: 0 12px; font-size: 12px; gap: 6px; }
+.cloud-btn.secondary { background: var(--control-secondary); border-color: var(--control-secondary); color: var(--text-primary); }
+.cloud-btn.secondary:hover:not(:disabled) { background: var(--control-secondary-hover); }
+.cloud-btn.danger { background: rgba(239, 68, 68, 0.12); border-color: rgba(239, 68, 68, 0.35); color: #f87171; }
+.cloud-btn:disabled, .cloud-busy { opacity: 0.6; cursor: progress; }
+.cloud-link { appearance: none; background: none; border: none; font-family: var(--font-family); font-size: 12px; font-weight: 500; color: var(--text-secondary); cursor: pointer; padding: 4px; }
+.cloud-link:hover { color: var(--text-primary); }
+.cloud-note { width: 100%; box-sizing: border-box; border-radius: 10px; padding: 8px 12px; font-size: 12px; line-height: 16px; font-weight: 500; background: #1c1c1c; color: var(--text-secondary); margin-bottom: 10px; }
+.cloud-note.err { background: rgba(239, 68, 68, 0.08); color: #f87171; }
+.cloud-note.warn { background: rgba(245, 158, 11, 0.08); color: #fbbf24; margin-top: 10px; }
+.cloud-hint { width: 100%; box-sizing: border-box; font-size: 12px; line-height: 18px; font-weight: 500; color: var(--text-secondary); background: #1c1c1c; border-radius: 10px; padding: 10px 12px; }
+.cloud-sizes, .cloud-steps { width: 100%; display: flex; flex-direction: column; background: var(--bg-secondary); border: 1px solid var(--border-primary); border-radius: 12px; overflow: hidden; }
+.cloud-size { appearance: none; border: none; border-top: 1px solid var(--border-secondary); background: transparent; display: flex; align-items: center; gap: 12px; padding: 10px 14px; text-align: left; font-family: var(--font-family); color: var(--text-primary); cursor: pointer; }
+.cloud-size:first-child { border-top: none; }
+.cloud-size.selected { background: rgba(16, 185, 129, 0.06); }
+.cloud-size.locked { cursor: not-allowed; }
+.cloud-radio { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--border-primary); flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; }
+.cloud-size.selected .cloud-radio { border-color: var(--control-primary); }
+.cloud-size.selected .cloud-radio::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--control-primary); }
+.cloud-size-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.cloud-size-name { font-size: 14px; line-height: 20px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+.cloud-size-spec, .cloud-size-price { font-size: 12px; line-height: 16px; font-weight: 500; color: var(--text-secondary); }
+.cloud-size-price { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.cloud-size.locked .cloud-size-name, .cloud-size.locked .cloud-size-spec, .cloud-size.locked .cloud-size-price { color: var(--text-tertiary); }
+.cloud-badge { font-size: 10px; line-height: 14px; font-weight: 500; color: #34d399; background: rgba(16, 185, 129, 0.12); border-radius: 6px; padding: 1px 6px; }
+.cloud-badge.warn { color: #fbbf24; background: rgba(245, 158, 11, 0.12); }
+.cloud-step { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-top: 1px solid var(--border-secondary); }
+.cloud-step:first-child { border-top: none; }
+.cloud-step-name { flex: 1; font-size: 14px; line-height: 20px; color: var(--text-primary); }
+.cloud-step.wait .cloud-step-name { color: var(--text-tertiary); }
+.cloud-step-val { font-size: 12px; font-weight: 500; color: var(--text-secondary); white-space: nowrap; }
+.cloud-dot-done { width: 18px; height: 18px; border-radius: 50%; background: var(--control-primary); color: #fff; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; }
+.cloud-dot-wait { width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--border-primary); box-sizing: border-box; flex: 0 0 auto; }
+.cloud-spin { width: 18px; height: 18px; border-radius: 50%; border: 2px solid rgba(16, 185, 129, 0.25); border-top-color: #10b981; box-sizing: border-box; flex: 0 0 auto; animation: cloud-spin 0.9s linear infinite; }
+@keyframes cloud-spin { to { transform: rotate(360deg); } }
+.cloud-wait { display: flex; align-items: center; gap: 10px; font-size: 12px; font-weight: 500; color: var(--text-secondary); }
+.cloud-offer { display: flex; align-items: center; gap: 12px; width: 100%; box-sizing: border-box; padding: 12px 14px; border-radius: 12px; text-align: left;
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.12), rgba(212, 165, 116, 0.08)); border: 1px solid rgba(16, 185, 129, 0.2); }
+.cloud-offer-ic { color: var(--control-primary); display: inline-flex; }
+.cloud-offer-text { flex: 1; min-width: 0; }
+.cloud-offer-title { font-size: 12px; line-height: 16px; font-weight: 600; color: var(--text-primary); }
+.cloud-offer-sub { font-size: 12px; line-height: 16px; font-weight: 500; color: var(--text-secondary); }
+.cloud-sub { font-size: 12px; line-height: 18px; font-weight: 500; color: var(--text-secondary); margin: 0 0 10px; }
+.cloud-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.cloud-seg { display: inline-flex; padding: 3px; gap: 3px; border-radius: 10px; background: var(--bg-primary); border: 1px solid var(--border-primary); margin-bottom: 8px; }
+.cloud-seg-btn { appearance: none; border: none; background: transparent; color: var(--text-secondary); font-family: var(--font-family); font-size: 12px; font-weight: 600; padding: 6px 12px; border-radius: 7px; cursor: pointer; }
+.cloud-seg-btn.active { background: var(--control-secondary); color: var(--text-primary); }
+.cloud-a { color: var(--text-primary); text-decoration: none; display: inline-flex; align-items: center; gap: 4px; }
+.cloud-a:hover { text-decoration: underline; }
+.cloud-select { appearance: none; background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary); border-radius: 8px; font-family: var(--font-family); font-size: 12px; font-weight: 500; padding: 5px 10px; max-width: 230px; }
+.cloud-chip { appearance: none; border: none; background: transparent; color: var(--text-secondary); display: inline-flex; align-items: center; gap: 4px; padding: 6px; border-radius: 8px; cursor: pointer; }
+.cloud-chip:hover { background: rgba(255, 255, 255, 0.06); color: var(--text-primary); }
+.cloud-chip-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--control-primary); }
+.cloud-chip.warn .cloud-chip-dot { background: var(--other-yellow); }
+.cloud-chip.err .cloud-chip-dot { background: var(--other-red); }
+.cloud-chip.off .cloud-chip-dot { background: var(--text-tertiary); }
+.cloud-menu { z-index: 70; min-width: 260px; max-width: 320px; background: var(--bg-secondary); border: 1px solid var(--border-primary); border-radius: 12px; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55); padding: 6px; }
+.cloud-menu .branch-item { width: 100%; appearance: none; border: none; background: transparent; font-family: var(--font-family); }
+.cloud-menu .branch-item-name { font-size: 12px; color: var(--text-primary); }
+.cloud-menu-list { max-height: 240px; overflow-y: auto; }
+.cloud-menu-sub { margin-left: auto; font-size: 12px; font-weight: 500; color: var(--text-tertiary); }
+.cloud-menu-empty { font-size: 12px; color: var(--text-tertiary); padding: 8px; }
+.cloud-menu-actions { border-top: 1px solid var(--border-secondary); margin-top: 4px; padding-top: 4px; }

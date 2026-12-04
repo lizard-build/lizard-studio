@@ -1,7 +1,7 @@
 {
   "name": "@lizard-build/lizard-studio-host",
   "version": "1.0.70",
-  "description": "Local host installer for Claude Code and ChatGPT in the Lizard Studio browser extension.",
+  "description": "Host for Claude Code and ChatGPT in the Lizard Studio browser extension, on this computer or in a Lizard sandbox.",
   "type": "module",
   "author": "Dragon Labs LLC",
   "bin": {
@@ -15,6 +15,8 @@
     "src/host/codex-spawn.mjs",
     "src/host/claude-host.mjs",
     "src/host/mcp-browser.mjs",
+    "src/host/cloud-setup.sh",
+    "src/host/cloud-bridge.mjs",
     "src/host/skills/lizard/SKILL.md",
     "src/host/skills/lizard/README.md",
     "src/host/skills/lizard/skills.sh.json"

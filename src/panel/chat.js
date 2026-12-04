@@ -584,8 +584,10 @@
   // ---- persistence ----------------------------------------------------------
   function loadPrefs(done) {
     try {
-      chrome.storage.local.get(["rkChatV2"], (r) => {
-        const p = (r && r.rkChatV2) || {};
+      // Cloud mode keeps its own chats (cloud-panel.js).
+      const storeKey = globalThis.StudioCloudPanel?.storeKey() || "rkChatV2";
+      chrome.storage.local.get([storeKey], (r) => {
+        const p = (r && r[storeKey]) || {};
         // Flat keys are what every build before harnesses wrote. They are the
         // Claude slot, and reading them first keeps an existing panel exactly
         // where its owner left it.
@@ -603,6 +605,7 @@
         }
         if (p.lastHarness && HARNESSES.some((h) => h.id === p.lastHarness)) lastHarness = p.lastHarness;
         if (p.lastCwd) lastCwd = p.lastCwd;
+        if (!lastCwd && globalThis.StudioCloudPanel?.isCloud()) lastCwd = "/workspace";
         if (p.soundOnDone) soundOnDone = true;
         if (Array.isArray(p.history)) history = p.history;
         if (Array.isArray(p.usageLabels) && p.usageLabels.length) usageLabels = p.usageLabels;
@@ -2627,6 +2630,8 @@
       });
       return;
     }
+    // A file in the cloud comes to this computer's Downloads folder instead.
+    if (globalThis.StudioCloudPanel?.isCloud()) { globalThis.StudioCloudPanel.download(path, chat.cwd, chat); return; }
     if (!post({ type: "openPath", id: chat.id, path, cwd: chat.cwd, reveal: !!reveal })) {
       systemNote(chat, `Couldn't open ${path} — the local helper isn't running.`, "warn", { ttl: 6000, dismissible: true });
     }
@@ -6360,6 +6365,7 @@
 
   function onHostMessage(msg) {
     if (!msg) return;
+    if (globalThis.StudioCloudPanel?.onHostMessage(msg)) return;
     if (msg.type === "backgroundSessionState") {
       const chat = chats.get(msg.id);
       if (!chat?.backgroundDeferred) return;
@@ -6939,7 +6945,7 @@
           chat.cwd = null;
           chat.started = false;
           if (msg.id === activeId) syncComposer();
-          post({ type: "pickFolder", id: chat.id }) || promptForFolder(chat);
+          requestFolder(chat);
         }
         break;
       case "authUrl":
@@ -7621,7 +7627,7 @@
     if (chat.bashMode) {
       if (!text) return;
       if (!chat.cwd) {
-        post({ type: "pickFolder", id: chat.id }) || promptForFolder(chat);
+        requestFolder(chat);
         return;
       }
       els.input.value = "";
@@ -7683,7 +7689,7 @@
     // Can't run an agent without a working directory — prompt for one instead of
     // silently falling back to $HOME.
     if (!chat.cwd) {
-      post({ type: "pickFolder", id: chat.id }) || promptForFolder(chat);
+      requestFolder(chat);
       return;
     }
     // Question cards own their replies. A pending card must not intercept a
@@ -9258,6 +9264,7 @@
   // Claude. A single "Config" tab made them look interchangeable.
   const SETTINGS_TABS = [
     { id: "connection", label: "General" },
+    ...(globalThis.StudioCloudPanel ? [{ id: "cloud", label: "Cloud" }] : []),
     { id: "claude", label: "Claude" },
     { id: "codex", label: "ChatGPT" },
     { id: "models", label: "Models" },
@@ -9421,6 +9428,7 @@
     }
     els.settingsBody.innerHTML = "";
     if (isConfigTab(settingsTab)) renderSettingsConfig(settingsTab);
+    else if (settingsTab === "cloud" && globalThis.StudioCloudPanel) globalThis.StudioCloudPanel.renderSettings(els.settingsBody);
     else if (settingsTab === "models") renderSettingsModels();
     else renderSettingsConnection();
   }
@@ -11078,6 +11086,13 @@
     renderTabs();
   }
 
+  // The folder picker: the OS dialog on this computer, a list of /workspace in the cloud.
+  function requestFolder(chat) {
+    if (globalThis.StudioCloudPanel?.isCloud()) {
+      return globalThis.StudioCloudPanel.pickFolder(chat, { apply: (path) => applyFolder(chat, path), manual: () => promptForFolder(chat), anchor: els.folder });
+    }
+    return post({ type: "pickFolder", id: chat.id }) || promptForFolder(chat);
+  }
   function promptForFolder(chat) {
     const cur = chat.cwd || home || "";
     const next = window.prompt("Project folder path:", cur);
@@ -11354,6 +11369,11 @@
   // only a helper's CLI check can complete the installation step.
   function showOnboarding(stage = "link") {
     if (!mounted) return;
+    // Cloud mode draws its own setup screens; on this computer it adds a cloud offer.
+    if (globalThis.StudioCloudPanel?.showOnboarding(els.onboarding)) {
+      els.onboarding.classList.remove("hidden");
+      return;
+    }
     const link = stage !== "agent";
     const installed = renderAgentInstallation();
     setObNode(els.obNodeClaude, els.obDotClaude, installed ? "done" : link ? "idle" : "current");
@@ -11382,6 +11402,7 @@
   }
   function hideOnboarding() {
     if (!mounted) return;
+    globalThis.StudioCloudPanel?.hideOnboarding();
     stopClaudeRecheck();
     els.onboarding.classList.add("hidden");
   }
@@ -11679,7 +11700,7 @@
     els.imageViewerOverlay.addEventListener("click", closeImageViewer);
     els.folder.addEventListener("click", () => {
       const chat = chats.get(activeId);
-      if (chat) post({ type: "pickFolder", id: chat.id }) || promptForFolder(chat);
+      if (chat) requestFolder(chat);
     });
     els.branch.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -11857,6 +11878,7 @@
     });
     mounted = true;
     wireHistoryScroll();
+    globalThis.StudioCloudPanel?.bind({ post, note: (chat, text, kind) => chat && systemNote(chat, text, kind, { ttl: 8000, dismissible: true }) });
 
     // Reflow drafts when the side panel opens or changes width. Ignore height
     // changes caused by autosize itself so the observer cannot loop.
@@ -11878,12 +11900,15 @@
     globalThis.RKPanelStartup?.shellReady();
     setTimeout(() => {
       globalThis.RKPanelStartup?.mark("catalog-cache");
-      let catalogsPending = 2;
+      let catalogsPending = 3;
       const catalogsReady = () => {
         if (--catalogsPending) return;
         globalThis.RKPanelStartup?.mark("saved-chats");
         loadPrefs(() => {
           globalThis.RKPanelStartup?.mark("render-chats");
+          globalThis.StudioCloudPanel?.mountChip(els.root, (tab) => { openSettings(); if (tab) { settingsTab = tab; renderSettings(); } });
+          // The cloud can take a minute to set up or wake: show where it stands right away.
+          if (globalThis.StudioCloudPanel?.isCloud() && !hostReady) showOnboarding();
           if (!order.length) {
             const first = makeChat({ cwd: lastCwd });
             chats.set(first.id, first);
@@ -11900,6 +11925,7 @@
       };
       loadModelCatalog(catalogsReady);
       loadCustomModels(catalogsReady);
+      (globalThis.StudioCloudPanel?.ready || Promise.resolve()).then(catalogsReady, catalogsReady);
       loadClaudeUsage();
     }, 0);
   }

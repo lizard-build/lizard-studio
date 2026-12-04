@@ -2,6 +2,8 @@
 
 // Field patches keep a stale view from overwriting another window's chats.
 (function () {
+  // Cloud mode keeps its own chats (cloud.js in the worker, cloud-panel.js in the panel).
+  const storeKey = () => (globalThis.StudioCloud || globalThis.StudioCloudPanel)?.storeKey?.() || "rkChatV2";
   const copy = (value) => JSON.parse(JSON.stringify(value));
   const equal = (a, b) => {
     if (a === b) return true;
@@ -50,12 +52,13 @@
   function createStore(chrome) {
     let writes = Promise.resolve();
     function update(change) {
-      const operation = writes.then(() => new Promise((resolve, reject) => {
-        chrome.storage.local.get(["rkChatV2"], (data) => {
+      const operation = writes.then(() => globalThis.StudioCloud?.ready).then(() => new Promise((resolve, reject) => {
+        const key = storeKey();
+        chrome.storage.local.get([key], (data) => {
           if (chrome.runtime.lastError) { reject(new Error(chrome.runtime.lastError.message)); return; }
-          const current = data.rkChatV2 || {};
+          const current = data[key] || {};
           const prefs = { ...change(current), syncRevision: (current.syncRevision || 0) + 1 };
-          chrome.storage.local.set({ rkChatV2: prefs }, () => {
+          chrome.storage.local.set({ [key]: prefs }, () => {
             if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
             else resolve(prefs);
           });
@@ -85,7 +88,8 @@
       apply(merge(next, local));
     }
     chrome.storage.onChanged.addListener((changes, area) => {
-      if (area === "local" && changes.rkChatV2?.newValue) receive(changes.rkChatV2.newValue);
+      const key = storeKey();
+      if (area === "local" && changes[key]?.newValue) receive(changes[key].newValue);
     });
     return {
       save(prefs, done) {

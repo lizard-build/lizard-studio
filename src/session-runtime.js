@@ -99,9 +99,10 @@ globalThis.createStudioSessions = function ({ chrome, createBrowser, activity, p
       }
       return { ...prefs, tabs };
     }).catch((error) => console.error("[Studio] Save session", error));
-    r.saving = r.saving.then(() => new Promise((resolve) => {
-      chrome.storage.local.get(["rkChatV2"], (data) => {
-        const prefs = data?.rkChatV2 || {};
+    r.saving = r.saving.then(() => globalThis.StudioCloud?.ready).then(() => new Promise((resolve) => {
+      const storeKey = globalThis.StudioCloud?.storeKey() || "rkChatV2";
+      chrome.storage.local.get([storeKey], (data) => {
+        const prefs = data?.[storeKey] || {};
         const tabs = [...(prefs.tabs || [])];
         for (const s of r.sessions.values()) {
           if (!s.sessionId || !s.submitted) continue;
@@ -110,7 +111,7 @@ globalThis.createStudioSessions = function ({ chrome, createBrowser, activity, p
           if (index >= 0) tabs[index] = { ...tabs[index], ...patch };
           else tabs.push({ id: s.id, harness: s.agent, cwd: s.spec.cwd, model: s.spec.model, mode: s.spec.permissionMode, ...patch });
         }
-        chrome.storage.local.set({ rkChatV2: { ...prefs, tabs } }, () => { void chrome.runtime.lastError; resolve(); });
+        chrome.storage.local.set({ [storeKey]: { ...prefs, tabs } }, () => { void chrome.runtime.lastError; resolve(); });
       });
     })).catch((error) => console.error("[Studio] Save session", error));
     return r.saving;
@@ -188,6 +189,15 @@ globalThis.createStudioSessions = function ({ chrome, createBrowser, activity, p
         }
         forward(r, message, origin);
       }
+      return;
+    }
+    if (msg.type === "cloudHello") {
+      // Chats whose turn ended while this browser was away get the unread mark.
+      for (const id of globalThis.StudioCloud?.finishedWhileAway(msg) || []) resultStatus(id, true);
+    }
+    if (msg.type === "browser" && r.native.cloud && globalThis.StudioCloud && !globalThis.StudioCloud.browserAllowed()) {
+      send(r.native, { type: "browserResult", bid: msg.bid, ok: false,
+        error: "The user turned off browser access for cloud chats (Lizard Studio Settings → Cloud). Ask them to turn it on, or work without the browser." });
       return;
     }
     if (msg.type === "browser") {
@@ -285,12 +295,13 @@ globalThis.createStudioSessions = function ({ chrome, createBrowser, activity, p
       restored: false, fromDaemon: false, waitingPanels: new Map(), pendingMessages: [], restoreTimer: null,
       saving: Promise.resolve(), idleTimer: null, browserCalls: 0, historyReads: new Map() };
     r.browser = createBrowser({ windowId });
-    r.native = chrome.runtime.connectNative("com.lizard.code");
+    // The Studio host on this computer, or the one in the user's Lizard sandbox (cloud.js).
+    r.native = globalThis.StudioCloud ? globalThis.StudioCloud.connectHost() : chrome.runtime.connectNative("com.lizard.code");
     runtimes.set(windowId, r);
     diagnose(r, "native-connected");
     r.native.onMessage.addListener((msg) => receive(r, msg));
     r.native.onDisconnect.addListener(() => {
-      const reason = chrome.runtime.lastError?.message || "Native connection closed without an error";
+      const reason = chrome.runtime.lastError?.message || r.native.error || "Native connection closed without an error";
       if (runtimes.get(windowId) !== r) return;
       diagnose(r, "native-disconnected", reason);
       for (const session of r.sessions.values()) for (const panel of panels()) {
@@ -462,5 +473,18 @@ globalThis.createStudioSessions = function ({ chrome, createBrowser, activity, p
     });
     return true;
   }
-  return { connect };
+  // Drops every host connection; panels reconnect to the host the current mode names
+  // (this computer or the cloud).
+  function resetAll() {
+    for (const r of [...runtimes.values()]) {
+      runtimes.delete(r.windowId);
+      clearTimeout(r.idleTimer); clearTimeout(r.restoreTimer);
+      r.browser.detachAllCdp();
+      remember(r);
+      try { r.native.disconnect(); } catch (_) {}
+      for (const panel of r.panels) { try { panel.disconnect(); } catch (_) {} }
+    }
+    update();
+  }
+  return { connect, resetAll };
 };
