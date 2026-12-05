@@ -281,10 +281,10 @@
 
   // ---- minimize to a bottom handle --------------------------------------
   // Minimizing turns off all tools and shows a handle at the bottom.
-  // Click the handle or press a hotkey to bring the bar back.
+  // Click the handle to bring the bar back (hotkeys rest while the bar is minimized).
   function ensureHandle() {
     if (handleEl) return handleEl;
-    handleEl = RK.h("div", { class: "rk-handle", title: "Show Lizard Studio toolbar (9)",
+    handleEl = RK.h("div", { class: "rk-handle", title: "Show Lizard Studio toolbar",
       onclick: (e) => { e.stopPropagation(); restore(); } });
     handleEl.innerHTML = ICON_RESTORE; // bar + caret up = bring the bar back up
     RK.overlay.ui.appendChild(handleEl);
@@ -445,7 +445,10 @@
   function activeCount() { return Object.values(RK.state.active).filter(Boolean).length; }
   function clearAll() { RK.order.forEach((id) => RK.isActive(id) && RK.deactivate(id)); render(); }
 
-  // ---- hotkeys (1..8, 0 for tools; 9 minimizes/restores) -------------------
+  // ---- hotkeys (1..8, 0 for tools; 9 minimizes) ------------------------------
+  // Only while the bar is up. A minimized bar leaves every digit to the page: a stray digit
+  // used to bring the whole toolset back over whatever the user was doing. Its handle
+  // restores it.
   // Keys map to tools in the exact order they appear on the bar (grouped by
   // GROUPS), so the number shown in a tooltip is the key that toggles it.
   const HOTKEYS = "123456780";
@@ -473,7 +476,7 @@
 
   function enableHotkeys() {
     window.addEventListener("keydown", (e) => {
-      if (!RK.state.visible) return;
+      if (!RK.state.visible || RK.state.minimized) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (!e.key || e.key.length !== 1 || e.key < "0" || e.key > "9") return;
       // Don't steal digits while the user is typing — in a page field or in
@@ -483,20 +486,13 @@
       if (e.key === "9") {
         e.preventDefault();
         e.stopPropagation();
-        if (!e.repeat) {
-          if (RK.state.minimized) restore(); else minimize();
-        }
+        if (!e.repeat) minimize();
         return;
       }
       const id = toolForHotkey(e.key);
       if (!id) return;
       e.preventDefault();
       e.stopPropagation();
-      // Bring a minimized bar back up first. The tool would flip either way, but
-      // with the bar tucked away nothing on screen shows which tool just came on
-      // or off, so the keystroke reads as dead. Restoring before the toggle also
-      // keeps tools that conceal the bar themselves (annotate) in charge of it.
-      if (RK.state.minimized) restore();
       RK.toggle(id);
       render(id);
     }, true);
