@@ -40,3 +40,12 @@ test("render.js draws <a2ui-json> blocks through RKA2UIBlocks and leaves the tex
   assert.match(src, /<a2ui-json>/);
   assert.match(src, /RKA2UIBlocks\.block\(json, closed\)/);
 });
+
+test("an action's message parses back to its envelope, so history can show it on its interface", () => {
+  const A = load();
+  const env = { version: "1.0", action: { name: "submit_form", surfaceId: "s1", sourceComponentId: "b", timestamp: "t", context: { form: { name: "Ann" } } } };
+  const text = A.actionText(env);
+  assert.match(text, /^A2UI action `submit_form` from surface `s1`:/);
+  assert.deepEqual(plain(A.parseAction(text)), env);
+  assert.equal(A.parseAction("A2UI action is a word in a normal message"), null);
+});

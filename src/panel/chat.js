@@ -2428,6 +2428,18 @@
   // an edit rewinds the conversation to it. Local-only bubbles (e.g. the
   // synthetic "/login" one) pass no opts and stay plain.
   function userBubble(chat, text, attachments, opts) {
+    // An A2UI action (sendA2uiAction) replayed from history: no bubble; its interface shows
+    // "Sent" instead. It keeps its turn number, so a rewind still counts it.
+    const a2ui = globalThis.RKA2UIBlocks;
+    const a2uiAction = !attachments?.length && a2ui?.parseAction(text);
+    if (a2uiAction) {
+      const row = el("div", "msg msg-user a2ui-action-row");
+      row.hidden = true;
+      if (opts && opts.real && (!chat.historyPage || opts.turnIndex)) row.dataset.turnIndex = String(opts.turnIndex || ++chat.turnIndexCounter);
+      append(chat, row);
+      a2ui.markSent(a2uiAction);
+      return row;
+    }
     const questionReply = chat.harness === "codex" && !attachments?.length && !opts?.contexts?.length
       && (opts?.questionReplyId || opts?.replayQuestionReply);
     if (questionReply) {
@@ -7720,26 +7732,24 @@
   // A user action in an A2UI interface (a2ui.js): the agent gets the `action` envelope as the
   // next message in the chat that showed it. Sent through the composer path, so a busy chat
   // queues it like any message; the user's draft, attachments and context stay where they were.
-  async function sendA2uiAction(element, envelope) {
+  // The message carries no bubble (silent, like a re-send): the interface itself shows "Sent"
+  // and what went (RKA2UIBlocks.markSent). A busy chat queues it, silently too.
+  function sendA2uiAction(element, envelope) {
     const chat = [...chats.values()].find((c) => c.messagesEl && c.messagesEl.contains(element));
-    if (!chat) return;
-    if (chat.id !== activeId) setActive(chat.id);
-    const a = envelope.action || {};
-    const text = "A2UI action `" + (a.name || "action") + "` from surface `" + (a.surfaceId || "?") + "`:\n```json\n" +
-      JSON.stringify(envelope, null, 2) + "\n```";
-    const draft = els.input.value, contexts = chat.contexts, attachments = chat.attachments, selection = liveSelection;
-    chat.contexts = []; chat.attachments = []; liveSelection = null;
-    els.input.value = text;
-    try { await sendPrompt(); }
-    finally {
-      if (!els.input.value) els.input.value = draft;
-      if (!chat.contexts?.length) chat.contexts = contexts;
-      if (!chat.attachments?.length) chat.attachments = attachments;
-      if (!liveSelection) liveSelection = selection;
-      renderContextChips();
-      renderAttachmentThumbs();
-      autosize();
+    const A = globalThis.RKA2UIBlocks;
+    if (!chat || !A) return;
+    claimSession(chat);
+    A.markSent(envelope, element);
+    const text = A.actionText(envelope);
+    const entry = { text, contexts: [], attachments: [], silent: true };
+    if (chat.turnRunning || !hostReady || (chat.queue && chat.queue.length)) {
+      if (!Array.isArray(chat.queue)) chat.queue = [];
+      chat.queue.push(entry);
+      savePrefs();
+      return;
     }
+    chat.empty = false;
+    deliverPrompt(chat, text, { entry, silent: true });
   }
 
   async function sendPrompt() {

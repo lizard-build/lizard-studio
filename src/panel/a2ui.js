@@ -20,6 +20,8 @@
 (function () {
   const VENDOR = "vendor/a2ui.js";
   const live = new Map(); // block text -> { element, renderer, errors }
+  const bySurface = new Map(); // surface id -> its block's entry
+  const pendingSent = new Map(); // surface id -> action envelope, for a surface not drawn yet
   let vendor = null;
   let onAction = () => {};
 
@@ -83,6 +85,7 @@
     loadVendor().then((A2UI) => {
       body.replaceChildren();
       entry.renderer = A2UI.createRenderer({
+        onSurface: (id) => { entry.surfaces = entry.surfaces || new Set(); entry.surfaces.add(id); bySurface.set(id, entry); if (pendingSent.has(id)) { applySent(entry, pendingSent.get(id)); pendingSent.delete(id); } },
         onOutbound: (msg) => {
           if (msg && msg.action) onAction(element, msg);
           else if (msg && msg.error) showError(entry, msg.error.message || "The interface reported an error.");
@@ -120,7 +123,81 @@
     for (const entry of live.values()) if (entry.element.isConnected) entry.idle = 0;
   }, 60000);
 
+  // ---- what was sent ------------------------------------------------------------------
+  // An action the user sent shows on the interface it came from, not as a chat message:
+  // "✓ Sent" and "What was sent", which unfolds the values that went (empty ones left out).
+  const humanize = (key) => {
+    const words = String(key).replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").trim().toLowerCase();
+    return words ? words[0].toUpperCase() + words.slice(1) : String(key);
+  };
+  function sentRows(value, key, out) {
+    if (value == null || value === "" || value === false) return out;
+    if (Array.isArray(value)) {
+      const items = value.filter((v) => v != null && v !== "" && v !== false);
+      if (items.length) out.push([humanize(key), items.map((v) => (typeof v === "object" ? JSON.stringify(v) : String(v))).join(", ")]);
+      return out;
+    }
+    if (typeof value === "object") {
+      for (const [k, v] of Object.entries(value)) sentRows(v, k, out);
+      return out;
+    }
+    out.push([humanize(key), value === true ? "Yes" : String(value)]);
+    return out;
+  }
+  const CHECK = '<svg width="12" height="12" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M229.66,77.66l-128,128a8,8,0,0,1-11.32,0l-56-56a8,8,0,0,1,11.32-11.32L96,188.69,218.34,66.34a8,8,0,0,1,11.32,11.32Z"/></svg>';
+  const CARET = '<svg class="a2ui-sent-caret" width="10" height="10" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M181.66,133.66l-80,80a8,8,0,0,1-11.32-11.32L164.69,128,90.34,53.66a8,8,0,0,1,11.32-11.32l80,80A8,8,0,0,1,181.66,133.66Z"/></svg>';
+  function applySent(entry, envelope) {
+    const rows = sentRows(envelope?.action?.context || {}, "", []);
+    let foot = entry.element.querySelector(".a2ui-sent");
+    if (!foot) {
+      foot = el("div", "a2ui-sent");
+      entry.element.insertBefore(foot, entry.errors);
+    }
+    foot.replaceChildren();
+    const mark = el("span", "a2ui-sent-mark");
+    mark.innerHTML = CHECK;
+    mark.appendChild(document.createTextNode("Sent"));
+    foot.appendChild(mark);
+    if (!rows.length) return;
+    const list = el("dl", "a2ui-sent-kv");
+    list.hidden = true;
+    for (const [k, v] of rows) list.append(el("dt", null, k), el("dd", null, v));
+    const toggle = el("button", "a2ui-sent-toggle");
+    toggle.type = "button";
+    toggle.setAttribute("aria-expanded", "false");
+    toggle.append(document.createTextNode("What was sent"));
+    toggle.insertAdjacentHTML("beforeend", CARET);
+    toggle.addEventListener("click", () => {
+      list.hidden = !list.hidden;
+      toggle.setAttribute("aria-expanded", String(!list.hidden));
+      foot.classList.toggle("open", !list.hidden);
+    });
+    foot.append(toggle, list);
+  }
+  // From the live click (the block's element) or from history (the surface id alone).
+  function markSent(envelope, element) {
+    const id = envelope?.action?.surfaceId;
+    let entry = element ? [...live.values()].find((e) => e.element === element) : null;
+    if (!entry && id) entry = bySurface.get(id);
+    if (entry) applySent(entry, envelope);
+    else if (id) pendingSent.set(id, envelope);
+  }
+  // The message an action goes to the agent as, and back (history replays it).
+  const ACTION_RE = /^A2UI action `([^`]*)` from surface `([^`]*)`:\n```json\n([\s\S]*)\n```\s*$/;
+  function actionText(envelope) {
+    const a = envelope.action || {};
+    return "A2UI action `" + (a.name || "action") + "` from surface `" + (a.surfaceId || "?") + "`:\n```json\n" + JSON.stringify(envelope, null, 2) + "\n```";
+  }
+  function parseAction(text) {
+    const m = ACTION_RE.exec(String(text || "").trim());
+    if (!m) return null;
+    try { return JSON.parse(m[3]); } catch (_) { return null; }
+  }
+
   window.RKA2UIBlocks = {
+    markSent,
+    actionText,
+    parseAction,
     block,
     parse,
     setActionHandler(fn) { onAction = typeof fn === "function" ? fn : () => {}; },

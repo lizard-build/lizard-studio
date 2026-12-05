@@ -166,7 +166,7 @@ const studioCatalog = basicCatalog.withEntries(
 
 // One renderer per A2UI block in a chat: its own processor, so surfaces of one reply do not
 // collide with another's. onOutbound gets every renderer-to-agent message (actions, errors).
-function createRenderer({ onOutbound, onError } = {}) {
+function createRenderer({ onOutbound, onError, onSurface } = {}) {
   const host = document.createElement("div");
   host.className = "a2ui-root";
   const surfaces = new Map();
@@ -182,6 +182,7 @@ function createRenderer({ onOutbound, onError } = {}) {
     el.dataset.surfaceId = surface.id;
     surfaces.set(surface.id, el);
     host.appendChild(el);
+    try { onSurface && onSurface(surface.id); } catch (_) {}
   });
   processor.onSurfaceDeleted((id) => { surfaces.get(id)?.remove(); surfaces.delete(id); });
   return {

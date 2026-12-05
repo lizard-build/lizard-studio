@@ -4972,3 +4972,16 @@ button.model-item:focus-visible, button.mode-item:focus-visible, button.branch-i
 .a2ui-spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid rgba(16, 185, 129, 0.25); border-top-color: #10b981; animation: cloud-spin 0.9s linear infinite; flex: 0 0 auto; }
 .a2ui-errors.hidden { display: none; }
 .a2ui-error { margin-top: 8px; font-size: 12px; line-height: 16px; color: #f87171; }
+
+/* What an A2UI action sent, on the interface it came from (a2ui.js markSent). */
+.a2ui-sent { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border-primary); }
+.a2ui-sent-mark { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--border-primary); font-size: 12px; line-height: 16px; font-weight: 600; color: var(--text-secondary); }
+.a2ui-sent-mark svg { color: var(--control-primary); }
+.a2ui-sent-toggle { appearance: none; background: none; border: none; padding: 0; display: inline-flex; align-items: center; gap: 4px; font: inherit; font-size: 12px; line-height: 16px; color: var(--text-tertiary); cursor: pointer; }
+.a2ui-sent-toggle:hover { color: var(--text-primary); }
+.a2ui-sent-caret { transition: transform 0.15s; }
+.a2ui-sent.open .a2ui-sent-caret { transform: rotate(90deg); }
+.a2ui-sent-kv { flex: 1 0 100%; display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 4px 0 0; font-size: 12px; line-height: 18px; }
+.a2ui-sent-kv[hidden] { display: none; }
+.a2ui-sent-kv dt { color: var(--text-tertiary); }
+.a2ui-sent-kv dd { margin: 0; color: var(--text-primary); overflow-wrap: anywhere; }
