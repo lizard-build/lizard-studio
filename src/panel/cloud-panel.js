@@ -54,27 +54,47 @@
   let state = {};
   let signedIn = false;
   let status = {};
-  let loadedMode = null;
   const views = new Set(); // re-render callbacks of what is on screen
   const rerender = () => { for (const fn of views) { try { fn(); } catch (e) { console.error("[Studio cloud]", e); } } };
 
+
+  // Cloud chats used to live in their own list (rkChatV2Cloud, when cloud was a mode). They move
+  // into the one list, marked where: "cloud"; chats that never got a reply are left behind (a
+  // cloud that could not start made a new empty chat on each try). Safe to run twice at once:
+  // tabs are matched by id.
+  function mergeCloudChats(done) {
+    chrome.storage.local.get(["rkChatV2", "rkChatV2Cloud"], (d) => {
+      void chrome.runtime.lastError;
+      const old = d?.rkChatV2Cloud;
+      if (!old) { done(); return; }
+      const prefs = d?.rkChatV2 || {};
+      const tabs = [...(prefs.tabs || [])];
+      const have = new Set(tabs.map((t) => t?.id));
+      for (const t of old.tabs || []) {
+        if (!t?.id || have.has(t.id) || !(t.sessionId || String(t.draft || "").trim())) continue;
+        tabs.push({ ...t, where: "cloud" });
+      }
+      chrome.storage.local.set({ rkChatV2: { ...prefs, tabs } }, () => {
+        void chrome.runtime.lastError;
+        chrome.storage.local.remove("rkChatV2Cloud", () => { void chrome.runtime.lastError; done(); });
+      });
+    });
+  }
   const ready = new Promise((resolve) => {
     try {
       chrome.storage.local.get([STATE_KEY, AUTH_KEY], (d) => {
         state = d?.[STATE_KEY] || {};
         signedIn = !!d?.[AUTH_KEY]?.accessToken;
-        loadedMode = state.mode === "cloud" ? "cloud" : "local";
-        chrome.storage.session?.get?.([STATUS_KEY], (s) => { status = s?.[STATUS_KEY] || {}; resolve(); });
-        if (!chrome.storage.session?.get) resolve();
+        const finish = () => mergeCloudChats(resolve);
+        if (chrome.storage.session?.get) chrome.storage.session.get([STATUS_KEY], (s) => { status = s?.[STATUS_KEY] || {}; finish(); });
+        else finish();
       });
-    } catch (_) { loadedMode = "local"; resolve(); }
+    } catch (_) { resolve(); }
   });
   try {
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area === "local" && changes[STATE_KEY]) {
         state = changes[STATE_KEY].newValue || {};
-        // The chats on screen belong to the other mode: start over with this mode's chats.
-        if (loadedMode && (state.mode === "cloud" ? "cloud" : "local") !== loadedMode) { location.reload(); return; }
         rerender();
       }
       if (area === "local" && changes[AUTH_KEY]) { signedIn = !!changes[AUTH_KEY].newValue?.accessToken; rerender(); }
@@ -82,8 +102,12 @@
     });
   } catch (_) {}
 
-  const isCloud = () => loadedMode === "cloud";
-  const storeKey = () => (isCloud() ? "rkChatV2Cloud" : "rkChatV2");
+  // The cloud is usable (signed in with Lizard). Chats on this computer and in the cloud share
+  // one list; each chat's `where` says which host runs it.
+  const isCloud = () => signedIn;
+  const storeKey = () => "rkChatV2";
+  // The cloud's own state: connected, setting up, paused, an error, or a screen that needs the user.
+  const cloudPhase = () => status.phase || "";
 
   function ask(action, extra = {}) {
     return new Promise((resolve) => {
@@ -172,15 +196,20 @@
   function renderOnboarding() {
     if (!obRoot) return;
     const box = obRoot.querySelector(".cloud-ob") || obRoot.appendChild(h("div", "cloud-ob"));
+    drawCloud(box, obLocal);
+  }
+  // The cloud's screens (sign-in, size and plan, setup, paused, errors) in `box`. `local` is the
+  // way back to this computer: { label, onClick }, or null when there is none.
+  function drawCloud(box, local) {
     box.replaceChildren();
     const content = h("div", "cloud-ob-content");
     const actions = h("div", "cloud-ob-actions");
     box.append(content, actions);
-    const useLocal = () => button("cloud-link", "Use this computer instead", (e) => run("useLocal", {}, e.currentTarget));
+    const useLocal = () => local ? button("cloud-link", local.label, (e) => local.onClick(e)) : document.createTextNode("");
     const errorLine = () => { if (lastError) content.appendChild(h("div", "cloud-note err", lastError)); };
     const phase = status.phase;
     if (!signedIn) {
-      content.appendChild(card("Run Studio in the cloud", "A Lizard sandbox runs Claude Code for you. It still reads, clicks and types in this browser, and keeps working while your laptop sleeps."));
+      content.appendChild(card("This chat runs in the cloud", "Sign in with Lizard to run it. A Lizard sandbox runs the agent; it still reads, clicks and types in this browser, and keeps working while your laptop sleeps."));
       errorLine();
       actions.append(button("cloud-btn", "Sign in with Lizard", (e) => run("signIn", {}, e.currentTarget), CLOUD_SVG(16)), useLocal());
       return;
@@ -239,7 +268,7 @@
       return;
     }
     if (phase === "paused") {
-      content.appendChild(card("Sandbox paused", "It wakes when you open a chat. You pay only for its disk while it sleeps."));
+      content.appendChild(card("Sandbox paused", "It wakes when you send a message, or now with Wake. You pay only for its disk while it sleeps."));
       actions.append(button("cloud-btn", "Wake", (e) => run("retry", {}, e.currentTarget)), useLocal());
       return;
     }
@@ -263,14 +292,18 @@
     spin.append(h("span", "cloud-spin"), h("span", null, waking ? "Waking…" : "Connecting…"));
     content.appendChild(spin);
   }
-  // Called by chat.js when the host is not ready. Returns true when cloud mode drew the screen.
-  function showOnboarding(root) {
+  // Called by chat.js when no host is ready. The cloud's screens take the whole panel only when
+  // this computer has no helper and the user signed in with Lizard (the cloud is the host then);
+  // otherwise it is the install screen, with the cloud offered next to it.
+  let obLocal = null;
+  function showOnboarding(root, { localHelper = true, onLocal = null } = {}) {
     obRoot = root;
-    if (!isCloud()) {
+    if (!signedIn || localHelper) {
       root.classList.remove("cloud-mode");
-      decorateLocalOnboarding(root);
+      if (!signedIn) decorateLocalOnboarding(root);
       return false;
     }
+    obLocal = onLocal ? { label: "Install the helper on this computer instead", onClick: onLocal } : null;
     root.classList.add("cloud-mode");
     views.add(renderOnboarding);
     refresh();
@@ -278,6 +311,28 @@
     return true;
   }
   function hideOnboarding() { views.delete(renderOnboarding); }
+
+  // A cloud chat whose cloud is not up (signed out, a size or plan to pick, setting up, paused,
+  // an error): the cloud's screens over that chat's messages only, so the chat list and the
+  // chats on this computer stay usable. chat.js calls sync(chat) whenever the active chat changes.
+  function mountGate(stack, { onLocal, wake, canLocal = () => true }) {
+    const gate = h("div", "cloud-gate hidden");
+    const box = h("div", "cloud-ob");
+    gate.appendChild(box);
+    stack.appendChild(gate);
+    let current = null;
+    const paint = () => {
+      const chat = current;
+      const show = !!chat && chat.where === "cloud" && (!signedIn || cloudPhase() !== "connected");
+      gate.classList.toggle("hidden", !show);
+      if (!show) return;
+      // An idle cloud (nothing asked for it yet) is asked to connect; its screens follow.
+      if (signedIn && ["", "idle"].includes(cloudPhase())) wake();
+      drawCloud(box, onLocal && canLocal() ? { label: "Run this chat on this computer", onClick: () => onLocal(chat) } : null);
+    };
+    views.add(paint);
+    return { sync(chat) { current = chat; paint(); } };
+  }
   // On this computer with no helper yet: offer the cloud next to the install steps.
   function decorateLocalOnboarding(root) {
     const content = root.querySelector(".onboarding-content");
@@ -336,23 +391,15 @@
 
     if (!signedIn) {
       const s = section("Cloud");
-      s.appendChild(h("p", "cloud-sub", "Run Studio's agent in a Lizard sandbox instead of on this computer. It still reads, clicks and types in this browser, and keeps working while your laptop sleeps. Sign in or sign up with Lizard; Studio sets up the rest."));
+      s.appendChild(h("p", "cloud-sub", "Run chats in a Lizard sandbox next to the ones on this computer. Cloud chats still read, click and type in this browser, and keep working while your laptop sleeps. Sign in or sign up with Lizard; Studio sets up the rest."));
       const row = h("div", "cloud-actions");
       row.appendChild(button("cloud-btn small", "Sign in with Lizard", (e) => run("signIn", {}, e.currentTarget), CLOUD_SVG(14)));
       s.appendChild(row);
       return;
     }
 
-    const where = section("Where Studio runs");
-    const seg = h("div", "cloud-seg");
-    for (const [mode, label] of [["cloud", "Cloud"], ["local", "This computer"]]) {
-      const b = button("cloud-seg-btn" + ((state.mode || "local") === mode ? " active" : ""), label, (e) => {
-        if ((state.mode || "local") !== mode) run(mode === "cloud" ? "useCloud" : "useLocal", {}, e.currentTarget);
-      });
-      seg.appendChild(b);
-    }
-    where.appendChild(seg);
-    where.appendChild(h("p", "cloud-sub", "Each place keeps its own chats. Switching reloads the panel."));
+    const where = section("Cloud chats");
+    where.appendChild(h("p", "cloud-sub", "Cloud chats sit in the same list as chats on this computer. To run a chat in the cloud, pick a folder under \u201cIn the cloud\u201d in its folder menu."));
 
     const acct = section("Account");
     kv(acct, "Signed in as", state.user?.username || "Lizard account");
@@ -433,7 +480,7 @@
   // ---- status chip ---------------------------------------------------------------------
   let chip = null;
   function mountChip(root, openSettings) {
-    if (!isCloud()) return;
+    if (!signedIn) return;
     const before = root.querySelector("#new-chat-btn");
     if (!before || root.querySelector(".cloud-chip")) return;
     chip = h("button", "cloud-chip");
@@ -461,17 +508,17 @@
   function request(msg, handler) {
     const reqId = newReq();
     pending.set(reqId, handler);
-    if (!post({ ...msg, reqId })) { pending.delete(reqId); handler({ ok: false, error: "Not connected to the cloud." }); }
+    if (!post({ ...msg, reqId, where: "cloud" })) { pending.delete(reqId); handler({ ok: false, error: "Not connected to the cloud." }); }
     return reqId;
   }
   function closeMenus() { document.querySelectorAll(".cloud-menu").forEach((m) => m.remove()); }
-  function pickFolder(chat, { apply, manual, anchor }) {
+  // `local`: { pick, recent, apply } when this computer has the helper. The place a folder is
+  // picked in is where the chat runs.
+  function pickFolder(chat, { apply, manual, anchor, local = null }) {
     closeMenus();
     const menu = h("div", "cloud-menu branch-menu");
-    menu.appendChild(h("div", "branch-head", "Folders in the cloud"));
     const list = h("div", "cloud-menu-list");
-    list.appendChild(h("div", "cloud-menu-empty", "Loading…"));
-    menu.appendChild(list);
+    list.appendChild(h("div", "cloud-menu-empty", cloudPhase() === "connected" ? "Loading…" : "Connecting to the cloud…"));
     const item = (iconHTML, label, sub, onClick, current) => {
       const b = h("button", "branch-item" + (current ? " current" : ""));
       b.type = "button";
@@ -481,6 +528,19 @@
       b.addEventListener("click", (e) => { e.stopPropagation(); onClick(); });
       return b;
     };
+    if (local) {
+      menu.appendChild(h("div", "branch-head", "This computer"));
+      const here = h("div", "cloud-menu-list");
+      const name = (p) => String(p).replace(/\/+$/, "").split("/").pop() || p;
+      if (local.recent) here.appendChild(item(I("folder", 14), name(local.recent), local.recent.replace(/^\/Users\/[^/]+/, "~"),
+        () => { closeMenus(); local.apply(local.recent); }, chat.where !== "cloud" && chat.cwd === local.recent));
+      here.appendChild(item(I("folder", 14), "Choose a folder…", "", () => { closeMenus(); local.pick(); }));
+      menu.appendChild(here);
+    }
+    const cloudHead = h("div", "branch-head");
+    cloudHead.innerHTML = CLOUD_SVG(12) + " <span>In the cloud</span>";
+    menu.appendChild(cloudHead);
+    menu.appendChild(list);
     const actions = h("div", "cloud-menu-actions");
     actions.append(
       item(I("git-branch", 14), "Clone a repo…", "", () => {
@@ -502,14 +562,21 @@
     document.body.appendChild(menu);
     const a = (anchor || document.body).getBoundingClientRect();
     menu.style.position = "fixed";
-    menu.style.left = Math.max(8, a.left) + "px";
-    menu.style.bottom = Math.max(8, window.innerHeight - a.top + 6) + "px";
+    menu.style.left = Math.max(8, Math.min(a.left, window.innerWidth - menu.offsetWidth - 8)) + "px";
+    // Above the chip when it fits (the composer's chip), else below it (the empty chat's chip).
+    if (a.top - 6 >= menu.offsetHeight + 8 || a.top > window.innerHeight / 2) {
+      menu.style.bottom = Math.max(8, window.innerHeight - a.top + 6) + "px";
+      menu.style.maxHeight = Math.max(160, a.top - 14) + "px";
+    } else {
+      menu.style.top = (a.bottom + 6) + "px";
+      menu.style.maxHeight = Math.max(160, window.innerHeight - a.bottom - 14) + "px";
+    }
     setTimeout(() => document.addEventListener("click", function off(e) { if (!menu.contains(e.target)) { closeMenus(); document.removeEventListener("click", off); } }), 0);
     request({ type: "cloudListDirs" }, (r) => {
       list.replaceChildren();
       const dirs = r.dirs || [];
-      list.appendChild(item(I("folder", 14), "workspace", "/workspace", () => { closeMenus(); apply("/workspace"); }, chat.cwd === "/workspace"));
-      for (const d of dirs) list.appendChild(item(I("folder", 14), d.name, d.git ? "git" : "", () => { closeMenus(); apply(d.path); }, chat.cwd === d.path));
+      list.appendChild(item(I("folder", 14), "workspace", "/workspace", () => { closeMenus(); apply("/workspace"); }, chat.where === "cloud" && chat.cwd === "/workspace"));
+      for (const d of dirs) list.appendChild(item(I("folder", 14), d.name, d.git ? "git" : "", () => { closeMenus(); apply(d.path); }, chat.where === "cloud" && chat.cwd === d.path));
     });
     return true;
   }
@@ -520,7 +587,7 @@
     const full = path.startsWith("/") ? path : (cwd || "/workspace").replace(/\/$/, "") + "/" + path.replace(/^\.\//, "");
     const reqId = newReq();
     downloads.set(reqId, { parts: [], name: full.split("/").pop(), chat });
-    if (!post({ type: "cloudReadFile", reqId, path: full })) { downloads.delete(reqId); note(chat, "Not connected to the cloud.", "warn"); return; }
+    if (!post({ type: "cloudReadFile", reqId, path: full, where: "cloud" })) { downloads.delete(reqId); note(chat, "Not connected to the cloud.", "warn"); return; }
     note(chat, "Downloading " + full.split("/").pop() + "…");
   }
   function finishDownload(d) {
@@ -554,5 +621,5 @@
     return msg.type === "cloudHello";
   }
 
-  window.StudioCloudPanel = { ready, isCloud, storeKey, showOnboarding, hideOnboarding, renderSettings, mountChip, bind, pickFolder, download, onHostMessage, ask };
+  window.StudioCloudPanel = { ready, isCloud, storeKey, showOnboarding, hideOnboarding, mountGate, cloudPhase, renderSettings, mountChip, bind, pickFolder, download, onHostMessage, ask };
 })();

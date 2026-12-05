@@ -533,6 +533,15 @@
   let soundOnDone = false;
   // Last folder the user picked, shared by all harnesses and models.
   let lastCwd = null;
+  // The last folder picked in the cloud, and where the last folder was picked ("local" | "cloud").
+  let lastCloudCwd = null;
+  let lastWhere = "local";
+  let cloudGate = null;
+  // Whether this computer has the helper. With a Lizard sign-in and no helper, the cloud answers
+  // for the host (its `ready` carries where: "cloud") and every new chat runs there.
+  let localHelper = true;
+  // The user chose to install the helper rather than set the cloud up (no helper here yet).
+  let wantLocalInstall = false;
 
   // Slash-command autocomplete (populated from each session's init event).
   // `argCmd`/`argHint` track a just-accepted command that expects an argument,
@@ -584,7 +593,7 @@
   // ---- persistence ----------------------------------------------------------
   function loadPrefs(done) {
     try {
-      // Cloud mode keeps its own chats (cloud-panel.js).
+      // One list for chats on this computer and in the cloud (each chat's `where`).
       const storeKey = globalThis.StudioCloudPanel?.storeKey() || "rkChatV2";
       chrome.storage.local.get([storeKey], (r) => {
         const p = (r && r[storeKey]) || {};
@@ -605,13 +614,14 @@
         }
         if (p.lastHarness && HARNESSES.some((h) => h.id === p.lastHarness)) lastHarness = p.lastHarness;
         if (p.lastCwd) lastCwd = p.lastCwd;
-        if (!lastCwd && globalThis.StudioCloudPanel?.isCloud()) lastCwd = "/workspace";
+        if (p.lastCloudCwd) lastCloudCwd = p.lastCloudCwd;
+        if (p.lastWhere === "cloud" || p.lastWhere === "local") lastWhere = p.lastWhere;
         if (p.soundOnDone) soundOnDone = true;
         if (Array.isArray(p.history)) history = p.history;
         if (Array.isArray(p.usageLabels) && p.usageLabels.length) usageLabels = p.usageLabels;
         if (Array.isArray(p.tabs) && p.tabs.length) {
           for (const t of p.tabs) {
-            const chat = makeChat({ id: t.id, title: t.title, cwd: t.cwd, harness: t.harness, model: canonicalModel(t.model), effort: t.effort, mode: t.mode, sessionId: t.sessionId, bashHistory: t.bashHistory, lastActivityAt: t.lastActivityAt, draft: t.draft, contexts: t.contexts, attachments: t.attachments, bashMode: t.bashMode, bookmarkColor: t.bookmarkColor, titleEdited: t.titleEdited, closedQuestionIds: t.closedQuestionIds });
+            const chat = makeChat({ id: t.id, where: t.where, title: t.title, cwd: t.cwd, harness: t.harness, model: canonicalModel(t.model), effort: t.effort, mode: t.mode, sessionId: t.sessionId, bashHistory: t.bashHistory, lastActivityAt: t.lastActivityAt, draft: t.draft, contexts: t.contexts, attachments: t.attachments, bashMode: t.bashMode, bookmarkColor: t.bookmarkColor, titleEdited: t.titleEdited, closedQuestionIds: t.closedQuestionIds });
             chat.queue = Array.isArray(t.queue) ? t.queue : [];
             chats.set(chat.id, chat);
             order.push(chat.id);
@@ -634,9 +644,9 @@
     if (owner && els.input) owner.draft = els.input.value;
     const tabs = order.map((id) => {
       const c = chats.get(id);
-      return { queue: (c.queue || []).map(({ text, contexts, attachments, silent, steerFailed, backgroundId }) => ({ text, contexts, attachments, silent, steerFailed, backgroundId })), id: c.id, title: c.title, cwd: c.cwd, harness: c.harness, model: c.model, effort: c.effort, mode: c.mode, sessionId: resumableSessionId(c), bashHistory: (c.bashHistory || []).slice(-40), lastActivityAt: c.lastActivityAt, draft: c.draft, contexts: c.contexts, attachments: c.attachments, bashMode: c.bashMode, bookmarkColor: c.bookmarkColor, titleEdited: c.titleEdited, closedQuestionIds: c.closedQuestionIds || [] };
+      return { queue: (c.queue || []).map(({ text, contexts, attachments, silent, steerFailed, backgroundId }) => ({ text, contexts, attachments, silent, steerFailed, backgroundId })), id: c.id, where: c.where, title: c.title, cwd: c.cwd, harness: c.harness, model: c.model, effort: c.effort, mode: c.mode, sessionId: resumableSessionId(c), bashHistory: (c.bashHistory || []).slice(-40), lastActivityAt: c.lastActivityAt, draft: c.draft, contexts: c.contexts, attachments: c.attachments, bashMode: c.bashMode, bookmarkColor: c.bookmarkColor, titleEdited: c.titleEdited, closedQuestionIds: c.closedQuestionIds || [] };
     });
-    return { tabs, activeId, history, lastCwd, soundOnDone, usageLabels, lastBy, lastHarness,
+    return { tabs, activeId, history, lastCwd, lastCloudCwd, lastWhere, soundOnDone, usageLabels, lastBy, lastHarness,
       lastModel: lastBy.claude.model, lastEffort: lastBy.claude.effort, lastMode: lastBy.claude.mode };
   }
   function savePrefs(done) {
@@ -664,6 +674,8 @@
     applyingSharedPrefs = true;
     try {
       if (prefs.lastCwd !== undefined) lastCwd = prefs.lastCwd;
+      if (prefs.lastCloudCwd !== undefined) lastCloudCwd = prefs.lastCloudCwd;
+      if (prefs.lastWhere !== undefined) lastWhere = prefs.lastWhere;
       const ids = new Set((prefs.tabs || []).map((t) => t.id));
       for (const [id, chat] of chats) if (!ids.has(id)) {
         chat.messagesEl.remove();
@@ -677,7 +689,7 @@
           chats.set(chat.id, chat);
           els.stack.appendChild(chat.messagesEl);
         }
-        for (const key of ["title", "titleEdited", "bookmarkColor", "cwd", "harness", "model", "effort", "mode", "draft", "contexts", "attachments", "bashMode", "lastActivityAt"]) {
+        for (const key of ["where", "title", "titleEdited", "bookmarkColor", "cwd", "harness", "model", "effort", "mode", "draft", "contexts", "attachments", "bashMode", "lastActivityAt"]) {
           if (saved[key] !== undefined) chat[key] = saved[key];
         }
         if (Array.isArray(saved.closedQuestionIds)) {
@@ -706,16 +718,25 @@
 
   // Remember a folder only when the user selects it. Session startup and
   // history restore report a chat's folder, not a new folder choice.
-  function rememberCwd(p) {
+  function rememberCwd(p, where = "local") {
     if (!p) return;
-    lastCwd = p;
+    if (where === "cloud") lastCloudCwd = p; else lastCwd = p;
+    lastWhere = where;
+  }
+  // Where a new chat runs: where the last folder was picked, unless that place is not there now
+  // (signed out of the cloud, or no helper on this computer).
+  const cloudOn = () => !!globalThis.StudioCloudPanel?.isCloud();
+  function defaultWhere() {
+    if (!localHelper && cloudOn()) return "cloud";
+    return lastWhere === "cloud" && cloudOn() ? "cloud" : "local";
   }
 
   // The folder a brand-new chat should start in: last picked → active tab's
   // folder → nothing (forces an explicit choice rather than spawning in $HOME).
-  function defaultCwd() {
+  function defaultCwd(where = defaultWhere()) {
+    if (where === "cloud") return lastCloudCwd || "/workspace";
     const active = chats.get(activeId);
-    return lastCwd || (active && active.cwd) || null;
+    return lastCwd || (active && active.where !== "cloud" && active.cwd) || null;
   }
 
   // ---- DOM helpers ----------------------------------------------------------
@@ -936,6 +957,8 @@
       titleEdited: !!opts.titleEdited,
       closedQuestionIds: Array.isArray(opts.closedQuestionIds) ? opts.closedQuestionIds.slice(-200) : [],
       bookmarkColor: BOOKMARK_COLORS.some((c) => c.id === opts.bookmarkColor) ? opts.bookmarkColor : null,
+      // The host that runs the chat: this computer's helper or the cloud sandbox (cloud.js).
+      where: opts.where === "cloud" ? "cloud" : "local",
       cwd: opts.cwd || null,
       harness: opts.harness || lastHarness || DEFAULT_HARNESS,
       model: opts.model || lastFor(opts.harness || lastHarness).model || defaultModelFor(opts.harness || lastHarness),
@@ -1186,7 +1209,7 @@
     // `ts` is when the conversation last moved, not when the tab was shut —
     // closing a chat shouldn't jump it to the top of the menu.
     if (!chat.empty || resumableSessionId(chat)) {
-      history.unshift({ id: chat.id, title: chat.title, cwd: chat.cwd, harness: chat.harness, model: chat.model, effort: chat.effort, mode: chat.mode, sessionId: resumableSessionId(chat), ts: chat.lastActivityAt || Date.now(), bookmarkColor: chat.bookmarkColor, titleEdited: chat.titleEdited });
+      history.unshift({ id: chat.id, title: chat.title, where: chat.where, cwd: chat.cwd, harness: chat.harness, model: chat.model, effort: chat.effort, mode: chat.mode, sessionId: resumableSessionId(chat), ts: chat.lastActivityAt || Date.now(), bookmarkColor: chat.bookmarkColor, titleEdited: chat.titleEdited });
     }
     if (chat.started) post({ type: "close", id });
     chat.messagesEl.remove();
@@ -1194,7 +1217,7 @@
     order = order.filter((x) => x !== id);
 
     if (!order.length) {
-      createChat({ cwd: defaultCwd() || chat.cwd });
+      createChat({ where: defaultWhere(), cwd: defaultCwd() || (chat.where === defaultWhere() ? chat.cwd : null) });
     } else if (activeId === id) {
       setActive(order[order.length - 1]);
     } else {
@@ -1634,6 +1657,12 @@
         e.preventDefault();
         showTabTip(tab, chat, true);
       });
+      if (chat.where === "cloud") {
+        const place = el("span", "tab-place");
+        place.innerHTML = CLOUD_ICON;
+        place.title = "Runs in the cloud";
+        tab.appendChild(place);
+      }
       tab.appendChild(el("span", "tab-label", chat.title));
       updateTabBookmark(tab, chat);
       tab.appendChild(el("span", "tab-dot"));
@@ -2187,6 +2216,7 @@
     input.select();
   }
 
+  const CLOUD_ICON = '<svg viewBox="0 0 256 256" fill="currentColor" width="12" height="12" aria-hidden="true"><path d="M160,40A88.09,88.09,0,0,0,81.29,88.67,64,64,0,1,0,72,216h88a88,88,0,0,0,0-176Zm0,160H72a48,48,0,0,1,0-96c1.1,0,2.2,0,3.29.11A88,88,0,0,0,72,128a8,8,0,0,0,16,0,72,72,0,1,1,72,72Z"/></svg>';
   function chatMenuRow(entry) {
     const chat = entry.chat;
     const waiting = chat ? tabDotWaiting(chat) : false;
@@ -2224,6 +2254,13 @@
     });
     row.appendChild(bookmark);
     row.appendChild(el("div", "chat-menu-row-title", entry.title));
+    // Chats in the cloud wear a small cloud; chats on this computer wear nothing.
+    if ((chat || entry.item)?.where === "cloud") {
+      const place = el("span", "chat-menu-place");
+      place.innerHTML = CLOUD_ICON;
+      place.title = "Runs in the cloud";
+      row.appendChild(place);
+    }
     row.appendChild(el("span", "chat-menu-time", entry.ts ? relTime(entry.ts) : ""));
 
     const rename = el("button", "chat-menu-rename");
@@ -2268,7 +2305,7 @@
     history = history.filter((h) => h !== item);
     // Keep the conversation's own place in the menu — reopening a tab isn't the
     // conversation moving.
-    createChat({ title: item.title, cwd: item.cwd, harness: item.harness, model: item.model, effort: item.effort, mode: item.mode, sessionId: item.sessionId, lastActivityAt: item.ts, bookmarkColor: item.bookmarkColor, titleEdited: item.titleEdited });
+    createChat({ title: item.title, where: item.where, cwd: item.cwd, harness: item.harness, model: item.model, effort: item.effort, mode: item.mode, sessionId: item.sessionId, lastActivityAt: item.ts, bookmarkColor: item.bookmarkColor, titleEdited: item.titleEdited });
     savePrefs();
   }
 
@@ -2631,7 +2668,7 @@
       return;
     }
     // A file in the cloud comes to this computer's Downloads folder instead.
-    if (globalThis.StudioCloudPanel?.isCloud()) { globalThis.StudioCloudPanel.download(path, chat.cwd, chat); return; }
+    if (chat?.where === "cloud" && globalThis.StudioCloudPanel) { globalThis.StudioCloudPanel.download(path, chat.cwd, chat); return; }
     if (!post({ type: "openPath", id: chat.id, path, cwd: chat.cwd, reveal: !!reveal })) {
       systemNote(chat, `Couldn't open ${path} — the local helper isn't running.`, "warn", { ttl: 6000, dismissible: true });
     }
@@ -3176,7 +3213,7 @@
     button.addEventListener("click", () => {
       if (missingHistory) {
         const draft = chat.id === activeId ? els.input.value : chat.draft;
-        const fresh = createChat({ cwd: chat.cwd, harness: chat.harness, model: chat.model,
+        const fresh = createChat({ where: chat.where, cwd: chat.cwd, harness: chat.harness, model: chat.model,
           effort: chat.effort, mode: chat.mode, draft });
         fresh.contexts = chat.contexts.slice();
         fresh.attachments = chat.attachments.slice();
@@ -6190,8 +6227,8 @@
     );
   }
   function hostUpdateManual() {
-    // Cloud mode runs no helper on this computer: the install command would not help.
-    if (globalThis.StudioCloudPanel?.isCloud()) return;
+    // No helper on this computer (the cloud answers for the host): the install command is not the fix.
+    if (!localHelper) return;
     const pod = hostActivity();
     if (!pod) return;
     let revert = 0;
@@ -6528,7 +6565,13 @@
     // Route id-tagged messages to their chat.
     const chat = msg.id ? chats.get(msg.id) : null;
     switch (msg.type) {
+      case "hostPlaces":
+        // Which hosts serve this window (cloud.js). No helper here: the cloud is the host.
+        localHelper = msg.local !== false;
+        if (!hostReady) showOnboarding();
+        break;
       case "ready":
+        localHelper = msg.where !== "cloud";
         hostReady = (msg.version || 0) >= EXPECTED_HOST_VERSION;
         clearTimeout(onboardingReconnectTimer);
         onboardingReconnectTimer = null;
@@ -6565,7 +6608,7 @@
           }
           hostUpdatePending = false;
           hostUpdateVersion = "";
-        } else if (globalThis.StudioCloudPanel?.isCloud()) {
+        } else if (msg.where === "cloud") {
           // The cloud's host is unpacked from npm by every setup (cloud.js runSetup), so this
           // computer's install command does nothing for it; a setup run brings the newest one.
           hostUpdatePending = false;
@@ -6865,9 +6908,9 @@
         break;
       case "folder":
         if (chat && msg.path) {
-          applyFolder(chat, msg.path);
+          applyFolder(chat, msg.path, "local");
         } else if (chat && msg.manual) {
-          promptForFolder(chat);
+          promptForFolder(chat, "local");
         }
         break;
       case "fileStashed":
@@ -7015,6 +7058,12 @@
       // off let that memory win — so a chat switched back to Claude kept having
       // its prompts delivered to Codex while the composer said Opus.
       if (c && c.harness) obj.agent = c.harness;
+    }
+    // And the host: the worker's two-host port (cloud.js) sends a chat's messages to the place
+    // it runs. A chat with no record here (a history page) runs on this computer.
+    if (obj && obj.id != null && obj.where == null) {
+      const id = String(obj.id);
+      obj.where = chats.get(obj.id)?.where || (id.startsWith("history-") && chats.get(id.slice(8))?.where) || "local";
     }
     if (port) {
       try {
@@ -7167,7 +7216,7 @@
     const oldTop = box.scrollTop;
     // Render into a separate state so older tool results cannot change a live
     // reply, its counters, or its pending requests.
-    const page = makeChat({ id: "history-" + chat.id, harness: chat.harness, model: chat.model, cwd: chat.cwd });
+    const page = makeChat({ id: "history-" + chat.id, where: chat.where, harness: chat.harness, model: chat.model, cwd: chat.cwd });
     page.historyPage = true;
     page.historyOwner = chat;
     const seen = new Set();
@@ -10070,7 +10119,15 @@
     els.mode.className = "mode-btn " + mode.cls;
     els.mode.title = mode.hint;
     els.folder.querySelector(".folder-label").textContent = folderLabel(chat.cwd);
-    els.folder.title = chat.cwd || "Choose a project folder to start";
+    els.folder.title = chat.cwd ? (chat.where === "cloud" ? "In the cloud: " : "") + chat.cwd : "Choose a project folder to start";
+    els.folder.classList.toggle("in-cloud", chat.where === "cloud");
+    const folderIc = els.folder.querySelector(".folder-ic");
+    const place = chat.where === "cloud" ? "cloud" : "local";
+    if (folderIc && folderIc.dataset.place !== place) {
+      folderIc.dataset.place = place;
+      folderIc.innerHTML = place === "cloud" ? CLOUD_ICON.replace(/width="12" height="12"/, 'width="14" height="14"') : ICON("folder", 14);
+    }
+    cloudGate?.sync(chat);
     // Highlight the chip until a folder is picked — it's required to start.
     els.folder.classList.toggle("needs-folder", !chat.cwd);
     syncHarness(chat);
@@ -10983,7 +11040,7 @@
   function chooseHarness(chat, id) {
     if (!chat || chat.harness === id) return;
     if ((!chat.empty && !chatHasEmptyView(chat)) || chat.turnRunning || chat.queue.length) {
-      createChat({ cwd: defaultCwd(), harness: id });
+      createChat({ where: defaultWhere(), cwd: defaultCwd(), harness: id });
       return;
     }
     const hadSession = chat.started || chat.sessionId;
@@ -11074,9 +11131,11 @@
   // fallback): remember the new cwd, reset git state until the host reports
   // back, and restart the session in the new directory. The tab title is left
   // as-is — it comes from the first user message, not the folder name.
-  function applyFolder(chat, path) {
+  function applyFolder(chat, path, where = "local") {
+    // Moving a chat between this computer and the cloud starts it over there, like a new folder.
+    chat.where = where === "cloud" ? "cloud" : "local";
     chat.cwd = path;
-    rememberCwd(path);
+    rememberCwd(path, chat.where);
     chat.isRepo = false;
     chat.branch = null;
     chat.branchRequested = false;
@@ -11094,17 +11153,35 @@
     renderTabs();
   }
 
-  // The folder picker: the OS dialog on this computer, a list of /workspace in the cloud.
+  // The folder picker. Signed in with Lizard: one menu with this computer (the OS dialog) and
+  // the cloud's /workspace; the place picked is where the chat runs. Else the OS dialog.
   function requestFolder(chat) {
-    if (globalThis.StudioCloudPanel?.isCloud()) {
-      return globalThis.StudioCloudPanel.pickFolder(chat, { apply: (path) => applyFolder(chat, path), manual: () => promptForFolder(chat), anchor: els.folder });
+    const pickLocal = () => post({ type: "pickFolder", id: chat.id, where: "local" }) || promptForFolder(chat, "local");
+    if (cloudOn()) {
+      return globalThis.StudioCloudPanel.pickFolder(chat, {
+        apply: (path) => applyFolder(chat, path, "cloud"),
+        manual: () => promptForFolder(chat, "cloud"),
+        local: localHelper ? { pick: pickLocal, recent: lastCwd, apply: (path) => applyFolder(chat, path, "local") } : null,
+        anchor: els.folder,
+      });
     }
-    return post({ type: "pickFolder", id: chat.id }) || promptForFolder(chat);
+    return pickLocal();
   }
-  function promptForFolder(chat) {
-    const cur = chat.cwd || home || "";
-    const next = window.prompt("Project folder path:", cur);
-    if (next && next.trim()) applyFolder(chat, next.trim());
+  // "Run this chat on this computer": the last folder used here, or the folder dialog.
+  function moveChatHere(chat) {
+    if (!localHelper) return;
+    if (lastCwd) { applyFolder(chat, lastCwd, "local"); return; }
+    chat.where = "local";
+    chat.cwd = null;
+    savePrefs();
+    syncComposer();
+    renderTabs();
+    post({ type: "pickFolder", id: chat.id, where: "local" }) || promptForFolder(chat, "local");
+  }
+  function promptForFolder(chat, where = chat.where) {
+    const cur = (chat.where === where && chat.cwd) || (where === "cloud" ? "/workspace" : home) || "";
+    const next = window.prompt(where === "cloud" ? "Folder in the cloud:" : "Project folder path:", cur);
+    if (next && next.trim()) applyFolder(chat, next.trim(), where);
   }
 
   function autosize() {
@@ -11378,7 +11455,8 @@
   function showOnboarding(stage = "link") {
     if (!mounted) return;
     // Cloud mode draws its own setup screens; on this computer it adds a cloud offer.
-    if (globalThis.StudioCloudPanel?.showOnboarding(els.onboarding)) {
+    if (globalThis.StudioCloudPanel?.showOnboarding(els.onboarding, { localHelper: localHelper || wantLocalInstall,
+      onLocal: () => { wantLocalInstall = true; showOnboarding(stage); } })) {
       els.onboarding.classList.remove("hidden");
       return;
     }
@@ -11427,6 +11505,13 @@
     els.tabs = root.querySelector("#chat-tabs");
     els.setup = root.querySelector("#chat-setup");
     els.stack = root.querySelector("#chat-stack");
+    // A cloud chat whose cloud is not up shows the cloud's screens over its messages.
+    let lastWake = 0;
+    cloudGate = globalThis.StudioCloudPanel?.mountGate(els.stack, {
+      wake: () => { if (Date.now() - lastWake > 5000) { lastWake = Date.now(); post({ type: "cloudConnect", where: "cloud" }); } },
+      onLocal: (chat) => moveChatHere(chat),
+      canLocal: () => localHelper,
+    }) || null;
     els.emptyMark = root.querySelector("#chat-empty-mark");
     els.emptyMark.innerHTML = window.RKLizardHTML(64);
     els.input = root.querySelector("#composer-input");
@@ -11639,7 +11724,7 @@
       for (const f of files) addFile(f);
     });
     els.newChat.addEventListener("click", () => {
-      createChat({ cwd: defaultCwd() });
+      createChat({ where: defaultWhere(), cwd: defaultCwd() });
       if (chatMenuIsDocked()) els.input.focus({ preventScroll: true });
     });
     els.menuBtn.addEventListener("click", (e) => {
@@ -11916,7 +12001,7 @@
           globalThis.RKPanelStartup?.mark("render-chats");
           globalThis.StudioCloudPanel?.mountChip(els.root, (tab) => { openSettings(); if (tab) { settingsTab = tab; renderSettings(); } });
           // The cloud can take a minute to set up or wake: show where it stands right away.
-          if (globalThis.StudioCloudPanel?.isCloud() && !hostReady) showOnboarding();
+          if (!localHelper && cloudOn() && !hostReady) showOnboarding();
           if (!order.length) {
             const first = makeChat({ cwd: lastCwd });
             chats.set(first.id, first);

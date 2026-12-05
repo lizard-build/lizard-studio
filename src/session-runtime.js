@@ -109,7 +109,7 @@ globalThis.createStudioSessions = function ({ chrome, createBrowser, activity, p
           const index = tabs.findIndex((t) => t.id === s.id);
           const patch = { sessionId: s.sessionId, queue: s.queue.map((entry) => entry.ui) };
           if (index >= 0) tabs[index] = { ...tabs[index], ...patch };
-          else tabs.push({ id: s.id, harness: s.agent, cwd: s.spec.cwd, model: s.spec.model, mode: s.spec.permissionMode, ...patch });
+          else tabs.push({ id: s.id, harness: s.agent, where: s.where || "local", cwd: s.spec.cwd, model: s.spec.model, mode: s.spec.permissionMode, ...patch });
         }
         chrome.storage.local.set({ [storeKey]: { ...prefs, tabs } }, () => { void chrome.runtime.lastError; resolve(); });
       });
@@ -137,7 +137,7 @@ globalThis.createStudioSessions = function ({ chrome, createBrowser, activity, p
     if (!s) {
       if (!["start", "restartSession", "prompt"].includes(msg.type) &&
           !(msg.type === "backgroundQueue" && msg.entries?.length)) return null;
-      s = { id: msg.id, agent: msg.agent || "claude", spec: {}, running: false, turnStartedAt: 0, started: false,
+      s = { id: msg.id, agent: msg.agent || "claude", where: msg.where || "local", spec: {}, running: false, turnStartedAt: 0, started: false,
         submitted: false, failed: false, queue: [], sessionId: null, journal: [], pendingPrompts: new Map(), historyRequests: [], turnIds: new Set(), permissions: new Map() };
       r.sessions.set(msg.id, s);
     }
@@ -157,11 +157,13 @@ globalThis.createStudioSessions = function ({ chrome, createBrowser, activity, p
     if (!msg || typeof msg !== "object") return;
     if (runtimes.get(r.windowId) !== r) return;
     if (msg.type === "daemonSnapshot") {
-      if (r.restored) return;
-      r.fromDaemon = true;
+      // The cloud's bridge may connect after this computer's helper restored (cloud.js): its
+      // chats join late and reach the panels with cloudRestoreDone.
+      if (r.restored && msg.where !== "cloud") return;
+      if (msg.where !== "cloud") r.fromDaemon = true;
       for (const state of msg.sessions || []) {
         if (!state?.id || r.sessions.has(state.id)) continue;
-        const s = getSession(r, { type: "start", id: state.id, agent: state.agent });
+        const s = getSession(r, { type: "start", id: state.id, agent: state.agent, where: msg.where });
         s.spec = state.spec || {};
         s.fromDaemon = true;
         s.started = !!state.started;
@@ -191,11 +193,32 @@ globalThis.createStudioSessions = function ({ chrome, createBrowser, activity, p
       }
       return;
     }
+    if (msg.type === "hostPlaces") {
+      // Which hosts serve this window (cloud.js); panels need it before any restore.
+      r.hostPlaces = msg;
+      for (const panel of r.panels) send(panel, msg);
+      for (const [panel] of r.waitingPanels) send(panel, msg);
+      return;
+    }
+    if (msg.type === "cloudRestoreDone") {
+      // The cloud's chats as the bridge restored them, for panels already open.
+      if (!r.restored) return;
+      const cloudSessions = [...r.sessions.values()].filter((s) => s.where === "cloud");
+      if (!cloudSessions.length) return;
+      for (const panel of panels()) {
+        for (const s of cloudSessions) if (!s.controller) { s.controller = panel; }
+        send(panel, { type: "backgroundRestoreStart", partial: true, sessions: cloudSessions.map((s) => stateFor(s, panel)) });
+        for (const s of cloudSessions) replaySession(panel, s);
+        send(panel, { type: "backgroundRestoreEnd" });
+      }
+      update();
+      return;
+    }
     if (msg.type === "cloudHello") {
       // Chats whose turn ended while this browser was away get the unread mark.
       for (const id of globalThis.StudioCloud?.finishedWhileAway(msg) || []) resultStatus(id, true);
     }
-    if (msg.type === "browser" && r.native.cloud && globalThis.StudioCloud && !globalThis.StudioCloud.browserAllowed()) {
+    if (msg.type === "browser" && (msg.where === "cloud" || r.native.cloud && !r.native.composite) && globalThis.StudioCloud && !globalThis.StudioCloud.browserAllowed()) {
       send(r.native, { type: "browserResult", bid: msg.bid, ok: false,
         error: "The user turned off browser access for cloud chats (Lizard Studio Settings → Cloud). Ask them to turn it on, or work without the browser." });
       return;
@@ -267,7 +290,7 @@ globalThis.createStudioSessions = function ({ chrome, createBrowser, activity, p
         // Before daemonRestoreDone the host is replaying each chat's journal,
         // last answer included. Those answers were seen before; marking them
         // would paint every chat green after each reconnect.
-        if (msg.type === "event" && r.restored) resultStatus(s.id, true);
+        if (msg.type === "event" && r.restored && !msg.replaying) resultStatus(s.id, true);
         s.running = false;
         s.failed = !!msg.data?.is_error || msg.type === "exit" || msg.type === "interrupted";
         s.permissions.clear();
@@ -278,11 +301,13 @@ globalThis.createStudioSessions = function ({ chrome, createBrowser, activity, p
     if (msg.type === "agentExit") {
       if (msg.agent === "claude") r.ready.delete("ready");
       r.ready.set("agentReady" + msg.agent, { type: "agentReady", agent: msg.agent, ok: false });
-      for (const item of r.sessions.values()) if (item.agent === msg.agent) {
+      // Only the chats of the host whose agent went (this computer or the cloud).
+      for (const item of r.sessions.values()) if (item.agent === msg.agent && (item.where || "local") === (msg.where || "local")) {
         item.running = false; item.started = false; item.failed = true; item.permissions.clear(); item.pendingPrompts.clear();
       }
     }
-    for (const panel of r.restored ? (s ? panels() : r.panels) : []) {
+    // A late cloud replays its chats before cloudRestoreDone, which hands them over at once.
+    for (const panel of r.restored && !msg.replaying ? (s ? panels() : r.panels) : []) {
       if (s && deferredReplays.get(panel)?.has(s.id)) {
         sendDeferredState(panel, s);
       } else send(panel, s && panel !== s.controller ? { type: "sharedEvent", message: msg } : msg);
@@ -342,6 +367,7 @@ globalThis.createStudioSessions = function ({ chrome, createBrowser, activity, p
     const allSessions = [...runtimes.values()].flatMap((item) => [...item.sessions.values()]);
     deferredReplays.set(port, new Set(options.lazyReplay ? allSessions.filter(s => s.id !== options.activeId).map(s => s.id) : []));
     for (const s of allSessions) if (!s.controller && !deferredReplays.get(port).has(s.id)) s.controller = port;
+    if (r.hostPlaces) send(port, r.hostPlaces);
     send(port, { type: "backgroundRestoreStart", sessions: allSessions.map((s) => stateFor(s, port)) });
     for (const msg of r.ready.values()) send(port, msg);
     for (const s of allSessions) if (!deferredReplays.get(port).has(s.id)) replaySession(port, s);
@@ -392,7 +418,7 @@ globalThis.createStudioSessions = function ({ chrome, createBrowser, activity, p
         update(); return;
       }
       if (msg.type === "start" || msg.type === "restartSession") {
-        s.spec = { ...msg }; s.agent = msg.agent || s.agent;
+        s.spec = { ...msg }; s.agent = msg.agent || s.agent; s.where = msg.where || s.where || "local";
         s.started = true; s.running = false; s.turnStartedAt = 0; s.failed = false; s.permissions.clear();
         s.sessionId = msg.resume || null;
         // A resumed thread already has history, even before another prompt.

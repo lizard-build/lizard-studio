@@ -490,7 +490,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || msg.type !== "studioCloud") return;
   if (sender.id !== chrome.runtime.id || sender.url?.split(/[?#]/)[0] !== chrome.runtime.getURL("src/panel/panel.html")) return;
   StudioCloud.handle(msg).then((result) => {
-    if (result?.reset) sessions.resetAll();
+    // Chats on this computer keep running: only the cloud half reconnects, unless no window
+    // holds a two-host port yet (a first sign-in, or no helper here), when everything does.
+    if (result?.reset && !(StudioCloud.reconnectCloud && StudioCloud.reconnectCloud())) sessions.resetAll();
     try { sendResponse(result); } catch (_) {}
   });
   return true;

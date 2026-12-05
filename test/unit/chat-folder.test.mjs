@@ -13,7 +13,7 @@ function setup(harness = "codex") {
     queue: [], diffCollapsedFiles: new Set(), messagesEl: node(), draft: "" };
   const old = { ...chat, id: "old", cwd: "/pro19-server-20261005", messagesEl: node() };
   const scope = {
-    lastCwd: null, home: "/home/user", lastHarness: harness, DEFAULT_HARNESS: "claude", DEFAULT_EFFORT: "high",
+    lastCwd: null, lastCloudCwd: null, lastWhere: "local", localHelper: true, wantLocalInstall: false, cloudGate: null, home: "/home/user", lastHarness: harness, DEFAULT_HARNESS: "claude", DEFAULT_EFFORT: "high",
     mounted: true, applyingSharedPrefs: false, activeId: chat.id, composerChatId: chat.id,
     chats: new Map([[chat.id, chat], [old.id, old]]), order: [chat.id, old.id], history: [],
     els: { input: { value: "" }, stack: { appendChild() {} } },

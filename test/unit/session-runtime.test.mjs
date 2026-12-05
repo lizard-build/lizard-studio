@@ -547,3 +547,34 @@ test("a Claude queue reaches every view but only a view sends it", async () => {
   assert.equal(r.native[0].closed, true, "a waiting Claude queue does not hold the host open");
   assert.equal(r.storage.rkChatV2.tabs.find((t) => t.id === "a").queue[0].text, "Next", "the queue is saved for the next view");
 });
+
+test("a cloud that connects after this computer restored hands its chats over once, without unread marks", async () => {
+  const r = runtime(), p = r.panel();
+  await r.settle();
+  const before = p.sent.length;
+  r.native[0].emit({ type: "daemonSnapshot", where: "cloud", sessions: [{ id: "c", agent: "claude", spec: { cwd: "/workspace" },
+    started: true, running: false, submitted: true, sessionId: "s-c" }] });
+  r.native[0].emit({ type: "event", id: "c", where: "cloud", replaying: true, data: { type: "result", result: "Done earlier" } });
+  assert.equal(p.sent.length, before, "the cloud's replay does not reach the panel live");
+  assert.deepEqual(r.results.filter((x) => x.id === "c"), [], "an old answer is not a new one");
+  r.native[0].emit({ type: "cloudRestoreDone", where: "cloud" });
+  const handed = p.sent.slice(before);
+  assert.equal(handed[0].type, "backgroundRestoreStart");
+  assert.equal(handed[0].partial, true);
+  assert.deepEqual(handed[0].sessions.map((s) => s.id), ["c"]);
+  assert.equal(handed.at(-1).type, "backgroundRestoreEnd");
+});
+
+test("an agent leaving one host leaves the other host's chats alone", async () => {
+  const r = runtime(), p = r.panel();
+  await r.settle();
+  p.emit({ type: "start", agent: "claude", id: "here", where: "local", cwd: "/p" });
+  p.emit({ type: "start", agent: "claude", id: "there", where: "cloud", cwd: "/workspace" });
+  r.native[0].emit({ type: "agentExit", agent: "claude", where: "cloud" });
+  const panel2 = r.panel();
+  await r.settle();
+  const snap = panel2.sent.find((m) => m.type === "backgroundRestoreStart");
+  const byId = Object.fromEntries(snap.sessions.map((s) => [s.id, s]));
+  assert.equal(byId.here.failed, false);
+  assert.equal(byId.there.failed, true);
+});

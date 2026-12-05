@@ -4882,10 +4882,21 @@ button.model-item:focus-visible, button.mode-item:focus-visible, button.branch-i
 .cloud-chip.warn .cloud-chip-dot { background: var(--other-yellow); }
 .cloud-chip.err .cloud-chip-dot { background: var(--other-red); }
 .cloud-chip.off .cloud-chip-dot { background: var(--text-tertiary); }
-.cloud-menu { z-index: 70; min-width: 260px; max-width: 320px; background: var(--bg-secondary); border: 1px solid var(--border-primary); border-radius: 12px; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55); padding: 6px; }
+.cloud-menu { z-index: 70; min-width: 260px; max-width: 320px; max-height: calc(100vh - 16px); overflow-y: auto; box-sizing: border-box; background: var(--bg-secondary); border: 1px solid var(--border-primary); border-radius: 12px; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55); padding: 6px; }
 .cloud-menu .branch-item { width: 100%; appearance: none; border: none; background: transparent; font-family: var(--font-family); }
 .cloud-menu .branch-item-name { font-size: 12px; color: var(--text-primary); }
 .cloud-menu-list { max-height: 240px; overflow-y: auto; }
 .cloud-menu-sub { margin-left: auto; font-size: 12px; font-weight: 500; color: var(--text-tertiary); }
 .cloud-menu-empty { font-size: 12px; color: var(--text-tertiary); padding: 8px; }
 .cloud-menu-actions { border-top: 1px solid var(--border-secondary); margin-top: 4px; padding-top: 4px; }
+
+/* ---- Cloud chats next to chats on this computer (cloud.js two-host port) ---------
+   A cloud chat whose cloud is not up shows the cloud's screens over its messages
+   only; the chat list and the chats on this computer stay usable. */
+.cloud-gate { position: absolute; inset: 0; z-index: 4; background: var(--bg-primary); display: flex; justify-content: center; padding: 0 22px; overflow-y: auto; }
+.cloud-gate.hidden { display: none; }
+.cloud-gate .cloud-ob { display: flex; flex-direction: column; align-items: center; justify-content: space-between; gap: 18px; width: 100%; max-width: 380px; min-height: 100%; padding: 32px 4px 20px; box-sizing: border-box; }
+.chat-menu-place { display: inline-flex; align-items: center; color: var(--text-tertiary); flex: 0 0 auto; }
+.folder-btn.in-cloud .folder-ic { color: var(--control-primary); }
+.cloud-menu .branch-head svg { vertical-align: -1px; }
+.tab-place { display: inline-flex; align-items: center; color: var(--text-tertiary); flex: 0 0 auto; margin-right: 4px; }

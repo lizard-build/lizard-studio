@@ -37,13 +37,35 @@
   let state = {};
   let auth = null;
   let loaded = false;
+
+  // Cloud chats used to live in their own list (rkChatV2Cloud, when cloud was a mode). They move
+  // into the one list, marked where: "cloud"; chats that never got a reply are left behind (a
+  // cloud that could not start made a new empty chat on each try). Safe to run twice at once:
+  // tabs are matched by id.
+  function mergeCloudChats(done) {
+    chrome.storage.local.get(["rkChatV2", "rkChatV2Cloud"], (d) => {
+      void chrome.runtime.lastError;
+      const old = d?.rkChatV2Cloud;
+      if (!old) { done(); return; }
+      const prefs = d?.rkChatV2 || {};
+      const tabs = [...(prefs.tabs || [])];
+      const have = new Set(tabs.map((t) => t?.id));
+      for (const t of old.tabs || []) {
+        if (!t?.id || have.has(t.id) || !(t.sessionId || String(t.draft || "").trim())) continue;
+        tabs.push({ ...t, where: "cloud" });
+      }
+      chrome.storage.local.set({ rkChatV2: { ...prefs, tabs } }, () => {
+        void chrome.runtime.lastError;
+        chrome.storage.local.remove("rkChatV2Cloud", () => { void chrome.runtime.lastError; done(); });
+      });
+    });
+  }
   const ready = new Promise((resolve) => {
     chrome.storage.local.get([STATE_KEY, AUTH_KEY], (data) => {
       void chrome.runtime.lastError;
       state = data?.[STATE_KEY] || {};
       auth = data?.[AUTH_KEY] || null;
-      loaded = true;
-      resolve();
+      mergeCloudChats(() => { loaded = true; resolve(); });
     });
   });
   chrome.storage.onChanged.addListener((changes, area) => {
@@ -75,8 +97,10 @@
     setStatus({ phase: "setup", steps: steps.map((s) => ({ ...s })) });
   }
 
-  const isCloud = () => state.mode === "cloud";
-  const storeKey = () => (isCloud() ? "rkChatV2Cloud" : "rkChatV2");
+  // Cloud chats and chats on this computer share one list (rkChatV2); a chat's `where` says
+  // which host runs it. isCloud(): the cloud is usable at all (signed in with Lizard).
+  const isCloud = () => !!auth?.accessToken;
+  const storeKey = () => "rkChatV2";
   const browserAllowed = () => state.browserAccess !== false;
 
   class CloudError extends Error {
@@ -530,10 +554,179 @@
   }
   const idleMinutes = () => (Number.isFinite(state.idleMinutes) ? state.idleMinutes : 30);
 
-  // A port for session-runtime: the native host on this computer, or the cloud. Before the
-  // saved mode is read (a worker woken by the panel), a stand-in waits for it.
+  // ---- both hosts behind one port ------------------------------------------------------
+  //
+  // session-runtime.js talks to one port per window. With a Lizard sign-in that port is this
+  // composite: the native host on this computer and the cloud bridge side by side. An outgoing
+  // message goes to the host its chat runs on (`where`, stamped by the panel, or remembered by
+  // chat id); one without a chat goes to this computer, or to the cloud when there is no helper
+  // here. Incoming messages carry `where`. The cloud connects when a cloud chat needs it (or at
+  // once when there are cloud chats and the sandbox is not paused), so opening the panel does not
+  // wake a sleeping sandbox for nothing. The helper on this computer behaves as before: if it
+  // goes away after it was up (an update restarts it), the whole port closes and panels reconnect.
+  const HOST_LEVEL = new Set(["ready", "agentReady", "models", "planUsage", "agentExit"]);
+  const composites = new Set();
+  function cloudChatIds() {
+    return new Promise((resolve) => chrome.storage.local.get(["rkChatV2"], (d) => {
+      void chrome.runtime.lastError;
+      resolve(new Set((d?.rkChatV2?.tabs || []).filter((t) => t?.where === "cloud").map((t) => t.id)));
+    }));
+  }
+  function compositePort({ makeLocal = () => chrome.runtime.connectNative("com.lizard.code"), makeCloud = cloudPort } = {}) {
+    const listeners = { message: [], disconnect: [] };
+    const where = new Map(); // chat id -> "local" | "cloud"
+    const bids = new Map(); // browser request id -> host that asked
+    let local = null, localUp = false, localGone = false;
+    let cloud = null, cloudOpen = false, cloudReplaying = false, cloudRetry = null, cloudTries = 0;
+    let attachMsg = null, closed = false;
+    const emit = (msg) => { if (!closed) for (const fn of listeners.message) { try { fn(msg); } catch (e) { console.error("[Studio cloud]", e); } } };
+    const fail = (reason) => {
+      if (closed) return;
+      closed = true;
+      composites.delete(port);
+      clearTimeout(cloudRetry);
+      try { local?.disconnect(); } catch (_) {}
+      try { cloud?.disconnect(); } catch (_) {}
+      port.error = reason;
+      for (const fn of listeners.disconnect) { try { fn(port); } catch (_) {} }
+    };
+    // Cloud chats that were running end when the bridge goes; the panel restarts them on the
+    // next prompt, like after any host restart.
+    const endCloudChats = () => { for (const [id, w] of where) if (w === "cloud") emit({ type: "exit", id, code: 1, where: "cloud" }); };
+
+    function fromHost(host, msg) {
+      if (!msg || typeof msg !== "object") return;
+      msg.where = host;
+      if (msg.id != null && !where.has(msg.id)) where.set(msg.id, host);
+      if (msg.type === "browser" && msg.bid != null) bids.set(msg.bid, host);
+      // With no helper here the cloud is the host: its restore is the restore.
+      if (host === "cloud" && !localGone) {
+        if (msg.type === "daemonRestoreDone") { cloudReplaying = false; emit({ type: "cloudRestoreDone", where: "cloud" }); return; }
+        if (cloudReplaying && msg.type !== "daemonSnapshot") msg.replaying = true;
+        // This computer's helper speaks for the host while it is here.
+        if (HOST_LEVEL.has(msg.type) && !localGone && msg.type !== "agentExit") return;
+      } else if (msg.type === "ready") localUp = true;
+      emit(msg);
+    }
+    function startLocal() {
+      try { local = makeLocal(); }
+      catch (e) { localGone = true; return; }
+      local.onMessage.addListener((msg) => fromHost("local", msg));
+      local.onDisconnect.addListener(() => {
+        const reason = chrome.runtime.lastError?.message || "The helper on this computer closed";
+        local = null;
+        // A helper that was up and went (an update, a crash): reconnect everything, as before.
+        if (localUp || !isCloud()) { fail(reason); return; }
+        // No helper here: the cloud serves alone, and also answers for the host.
+        localGone = true;
+        emit({ type: "hostPlaces", local: false, cloud: true });
+        startCloud();
+      });
+    }
+    function startCloud() {
+      if (closed || cloud || !isCloud()) return;
+      cloud = makeCloud();
+      cloudOpen = true;
+      cloudReplaying = true;
+      cloud.onMessage.addListener((msg) => { cloudTries = 0; fromHost("cloud", msg); });
+      cloud.onDisconnect.addListener(() => {
+        const reason = cloud?.error || "The cloud connection closed.";
+        cloud = null; cloudOpen = false; cloudReplaying = false;
+        endCloudChats();
+        if (closed) return;
+        // Only the cloud serves (no helper here): the panel shows the cloud's screens.
+        if (localGone) { fail(reason); return; }
+        // A dropped bridge comes back by itself; a cloud that needs the user (size, plan,
+        // sign-in, another window) waits for reconnectCloud() from Settings or its screens.
+        if (["reconnecting", "connected"].includes(status.phase) || status.phase === "error" && cloudTries < 3) {
+          cloudTries++;
+          clearTimeout(cloudRetry);
+          cloudRetry = setTimeout(startCloud, Math.min(30000, 2000 * 2 ** cloudTries));
+        }
+      });
+      if (attachMsg) cloud.postMessage(attachMsg);
+    }
+    function toHost(host, msg) {
+      if (host === "cloud") {
+        if (!cloud) startCloud();
+        if (!cloud) { if (msg.id != null) emit({ type: "error", id: msg.id, where: "cloud", message: "Sign in with Lizard (Settings → Cloud) to run cloud chats." }); return; }
+        cloud.postMessage(msg);
+        return;
+      }
+      if (!local) {
+        if (msg.id != null && localGone) emit({ type: "error", id: msg.id, where: "local", message: "This chat runs on this computer, and the Lizard Studio helper isn't running here." });
+        return;
+      }
+      local.postMessage(msg);
+    }
+    const port = {
+      cloud: true,
+      composite: true,
+      postMessage(msg) {
+        if (closed) throw new Error("Attempting to use a disconnected port object");
+        if (!msg || typeof msg !== "object") return;
+        if (msg.type === "runtimeAttach") {
+          attachMsg = msg;
+          if (local) local.postMessage(msg);
+          if (cloud) cloud.postMessage(msg);
+          return;
+        }
+        if (msg.type === "browserResult" && msg.bid != null) {
+          const host = bids.get(msg.bid) || "local";
+          bids.delete(msg.bid);
+          return toHost(host, msg);
+        }
+        if (msg.type === "selfUpdate") return toHost(localGone ? "cloud" : "local", msg);
+        // A cloud chat came into view while the cloud sleeps or was never asked for: connect.
+        if (msg.type === "cloudConnect") { if (!cloud) startCloud(); return; }
+        if (msg.id != null) {
+          const host = msg.where || where.get(msg.id) || "local";
+          where.set(msg.id, host);
+          return toHost(host, msg);
+        }
+        return toHost(msg.where || (localGone ? "cloud" : "local"), msg);
+      },
+      disconnect() {
+        if (closed) return;
+        closed = true;
+        composites.delete(port);
+        clearTimeout(cloudRetry);
+        try { local?.disconnect(); } catch (_) {}
+        try { cloud?.disconnect(); } catch (_) {}
+      },
+      onMessage: { addListener: (fn) => listeners.message.push(fn) },
+      onDisconnect: { addListener: (fn) => listeners.disconnect.push(fn) },
+      // Settings → Cloud changed something (size, sign-in, a new sandbox): the cloud half
+      // reconnects; chats on this computer keep running.
+      reconnectCloud() {
+        if (closed) return;
+        clearTimeout(cloudRetry);
+        cloudTries = 0;
+        if (cloud) { const c = cloud; cloud = null; cloudOpen = false; try { c.disconnect(); } catch (_) {} endCloudChats(); }
+        if (localGone && !isCloud()) { fail("Signed out of Lizard."); return; }
+        if (isCloud() && ([...where.values()].includes("cloud") || localGone)) startCloud();
+      },
+    };
+    composites.add(port);
+    startLocal();
+    // Cloud chats from earlier: connect now unless the sandbox sleeps (it wakes on their first message).
+    cloudChatIds().then((ids) => {
+      for (const id of ids) if (!where.has(id)) where.set(id, "cloud");
+      if (ids.size && status.phase !== "paused" && !localGone) startCloud();
+    });
+    return port;
+  }
+  // false when no window holds a composite port: the caller reconnects everything instead.
+  function reconnectCloud() {
+    if (!composites.size) return false;
+    for (const p of [...composites]) p.reconnectCloud();
+    return true;
+  }
+
+  // A port for session-runtime: the composite with a Lizard sign-in, else the native host on
+  // this computer. Before the saved state is read (a worker woken by the panel), a stand-in waits.
   function connectHost() {
-    if (loaded) return isCloud() ? cloudPort() : chrome.runtime.connectNative("com.lizard.code");
+    if (loaded) return isCloud() ? compositePort() : chrome.runtime.connectNative("com.lizard.code");
     const listeners = { message: [], disconnect: [] };
     const queue = [];
     let real = null, closed = false;
@@ -545,7 +738,7 @@
     };
     ready.then(() => {
       if (closed) return;
-      try { real = isCloud() ? cloudPort() : chrome.runtime.connectNative("com.lizard.code"); }
+      try { real = isCloud() ? compositePort() : chrome.runtime.connectNative("com.lizard.code"); }
       catch (e) { for (const fn of listeners.disconnect) fn(proxy); return; }
       proxy.cloud = !!real.cloud;
       for (const fn of listeners.message) real.onMessage.addListener(fn);
@@ -661,8 +854,8 @@
   function seen() { saveState({ lastSeenAt: Date.now() }); }
 
   globalThis.StudioCloud = {
-    ready, isCloud, storeKey, browserAllowed, connectHost, handle, finishedWhileAway, seen, SIZES,
+    ready, isCloud, storeKey, browserAllowed, connectHost, reconnectCloud, handle, finishedWhileAway, seen, SIZES,
     // For tests in Node and the e2e harness.
-    _test: { ensure, api, saveState, saveAuth, planFromLimits, bestSize, get state() { return state; } },
+    _test: { ensure, api, saveState, saveAuth, planFromLimits, bestSize, compositePort, setStatus, get state() { return state; } },
   };
 })();

@@ -173,7 +173,20 @@
         if (cloudScenario === "setup") chrome.__session.studioCloudStatus = { phase: "setup", steps: [{ name: "Workspace and project", value: "Lizard Studio", state: "done" }, { name: "Persistent volume", value: "50 GB", state: "done" }, { name: "Sandbox", value: "Big · us-east-1", state: "run" }, { name: "Studio host", value: "", state: "wait" }] };
         if (cloudScenario === "error") chrome.__session.studioCloudStatus = { phase: "error", message: "Lizard answered 402: add a card to start compute." };
         if (["connected", "settings"].includes(cloudScenario)) chrome.__session.studioCloudStatus = { phase: "connected" };
-        store.rkChatV2Cloud = { activeId: "c1", lastHarness: "claude", tabs: [{ id: "c1", title: "Cloud chat", harness: "claude", cwd: "/workspace/landing", model: "claude-opus-5-5", mode: "default" }] };
+        store.rkChatV2 = { activeId: "c1", lastHarness: "claude", tabs: [{ id: "c1", where: "cloud", title: "Cloud chat", harness: "claude", cwd: "/workspace/landing", model: "claude-opus-5-5", mode: "default" }] };
+        // Chats on this computer and in the cloud in one list (cloud.js two-host port).
+        if (cloudScenario.startsWith("mixed")) {
+          const now = Date.now();
+          store.rkChatV2 = { activeId: cloudScenario === "mixedfolder" ? "n1" : "c1", lastHarness: "claude", lastCwd: "/Users/me/Desktop/landing", tabs: [
+            ...(cloudScenario === "mixedfolder" ? [{ id: "n1", title: "New chat", harness: "claude", cwd: "/Users/me/Desktop/landing" }] : []),
+            { id: "l1", title: "Fix the pricing table", harness: "claude", cwd: "/Users/me/Desktop/landing", sessionId: "s1", lastActivityAt: now - 4 * 60000 },
+            { id: "c1", where: "cloud", title: "Nightly data import", harness: "claude", cwd: "/workspace/importer", sessionId: "s2", lastActivityAt: now - 20 * 60000 },
+            { id: "l2", title: "Review the onboarding emails", harness: "codex", cwd: "/Users/me/Desktop/emails", sessionId: "s3", lastActivityAt: now - 3 * 3600000 },
+            { id: "c2", where: "cloud", title: "Render the promo video", harness: "claude", cwd: "/workspace/promo", sessionId: "s4", lastActivityAt: now - 26 * 3600000 },
+          ] };
+          Object.assign(store.studioCloud, { size: "big", user: { username: "acme-dev" }, sandboxId: "calm-river-x1y2", plan: { tier: "enterprise", account: "enterprise", label: "Enterprise", blocked: {} } });
+          chrome.__session.studioCloudStatus = { phase: "paused" };
+        }
       }
       // A seed can be handed in through the query string so a test can start
       // the panel from a remembered state instead of driving it there.
@@ -254,9 +267,12 @@
         window.RKChat.activate && window.RKChat.activate();
         window.__test.mounted = true;
         if (cloudScenario) {
+          if (cloudScenario.startsWith("mixed")) { window.__test.emit({ type: "ready", ok: true, version: 42, home: "/Users/me", where: "local" }); window.__test.emit({ type: "agentReady", agent: "codex", version: 12, ok: true, where: "local" }); }
           if (["connected", "settings"].includes(cloudScenario)) { window.__test.emit({ type: "ready", ok: true, version: 42, home: "/root" }); window.__test.emit({ type: "agentReady", agent: "codex", version: 12, ok: false }); }
           await new Promise((r) => setTimeout(r, 3500));
           if (cloudScenario === "settings") { document.querySelector(".cloud-chip")?.click(); await new Promise((r) => setTimeout(r, 300)); }
+          if (cloudScenario === "mixedlist") { document.querySelector("#menu-btn")?.click(); await new Promise((r) => setTimeout(r, 400)); }
+          if (cloudScenario === "mixedfolder") { document.querySelector("#folder-btn")?.click(); await new Promise((r) => setTimeout(r, 400)); }
           document.title = "CLOUD " + cloudScenario + " errors:" + window.__test.errors.length + " " + (window.__test.errors[0] || "");
         }
         if (resumeRegression === "claude-question") {
