@@ -22,7 +22,7 @@ Chrome service worker ──wss──► cloud-bridge.mjs (sandbox, port 8789, e
 | `src/cloud.js` | Worker. Lizard sign-in, cloud setup, and `StudioCloud.connectHost()`: a port that looks like `chrome.runtime.connectNative` but talks to the bridge over a WebSocket. |
 | `src/session-runtime.js` | Takes its host port from `connectHost()`; refuses browser calls when the user turned browser access off; marks chats that finished while the browser was away. |
 | `src/panel/cloud-panel.js` | Panel. Cloud setup screens, Settings → Cloud, the status chip, the cloud folder picker, downloads. |
-| `src/host/cloud-bridge.mjs` | Sandbox. Links the extension to the host daemon; pauses the sandbox when idle; keeps its lifetime; files and folders for the panel. |
+| `src/host/cloud-bridge.mjs` | Sandbox. Links the extension to the host daemon; pauses the sandbox when idle; keeps its lifetime; files, folders and the sandbox's load for the panel. |
 | `src/host/cloud-setup.sh` | Sandbox. Moves agent state onto the volume, installs the host from npm, starts the bridge. |
 
 The extension always dials out; nothing listens on the user's computer. The bridge checks the exposed port's token and a bridge key (on the volume). The worker sends a keepalive every 20 s: since Chrome 116, WebSocket traffic keeps an MV3 worker alive.
@@ -58,6 +58,10 @@ A sandbox death loses running processes, `/tmp`, Docker images and the last unwr
 - **Sending.** The composer works as on this computer: binary attachments go through `stashFile` (up to 32 MB) and land in the host's folder in the sandbox.
 - **Getting files back.** In cloud mode a click on a path in an answer downloads the file (up to 1 GB, in 512 KB chunks over the WebSocket) to the Downloads folder.
 - **Folders.** The folder button lists `/workspace`, clones a repository, makes a new folder, or takes a typed path.
+
+## Sandbox load
+
+When the open chat runs in the cloud, the usage popover (the ring in the composer) ends with the sandbox's CPU (and the 1-minute load average), memory in use (`MemTotal − MemAvailable`) and the `/workspace` disk. The panel sends `cloudStats` to the bridge (v3 and up) every 3 s while the popover is open, and only while the cloud is connected, so the popover never wakes a paused sandbox. An older bridge never answers; after 6 s the popover says "Load unavailable".
 
 ## Security
 

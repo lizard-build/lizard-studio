@@ -599,6 +599,41 @@
     return true;
   }
 
+  // ---- the sandbox's load (chat.js's usage popover) -----------------------------------------
+  // CPU, memory and /workspace's disk as the bridge (v3+) reads them. Asked only while the cloud
+  // is connected, so an open popover never wakes a paused sandbox. An older bridge never answers:
+  // after LOAD_WAIT_MS the popover says so instead of loading for good.
+  const LOAD_WAIT_MS = 6000;
+  const LOAD_FRESH_MS = 15000;
+  let load = null, loadAt = 0, loadError = "", loadAsked = 0;
+  // { load } to draw, { note } to say why there is none, or {} while the first answer is on its way.
+  function sandboxLoad() {
+    const phase = cloudPhase();
+    if (phase === "paused") return { note: "Paused" };
+    if (phase !== "connected") return { note: "Not connected" };
+    if (load && Date.now() - loadAt < LOAD_FRESH_MS) return { load };
+    return loadError ? { note: loadError } : {};
+  }
+  function askSandboxLoad(onChange) {
+    if (cloudPhase() !== "connected") { onChange(); return; }
+    if (loadAsked) return;
+    const asked = loadAsked = Date.now();
+    const timer = setTimeout(() => {
+      if (loadAsked !== asked) return;
+      loadAsked = 0;
+      pending.delete(reqId);
+      loadError = "Load unavailable";
+      onChange();
+    }, LOAD_WAIT_MS);
+    const reqId = request({ type: "cloudStats" }, (r) => {
+      clearTimeout(timer);
+      loadAsked = 0;
+      if (r.ok === false || r.error) loadError = r.error || "Load unavailable";
+      else { load = r; loadAt = Date.now(); loadError = ""; }
+      onChange();
+    });
+  }
+
   // ---- downloads -------------------------------------------------------------------------
   const downloads = new Map(); // reqId -> { parts, name, chat }
   function download(path, cwd, chat) {
@@ -630,7 +665,7 @@
       if (msg.done) { downloads.delete(msg.reqId); finishDownload(d); }
       return true;
     }
-    if (msg.type === "cloudDirs" || msg.type === "cloudDone") {
+    if (msg.type === "cloudDirs" || msg.type === "cloudDone" || msg.type === "cloudStats") {
       const handler = pending.get(msg.reqId);
       pending.delete(msg.reqId);
       if (handler) handler(msg.type === "cloudDirs" ? { ok: true, dirs: msg.dirs } : msg);
@@ -639,5 +674,5 @@
     return msg.type === "cloudHello";
   }
 
-  window.StudioCloudPanel = { ready, isCloud, storeKey, showOnboarding, hideOnboarding, mountGate, cloudPhase, renderSettings, mountChip, bind, pickFolder, download, onHostMessage, ask };
+  window.StudioCloudPanel = { ready, isCloud, storeKey, showOnboarding, hideOnboarding, mountGate, cloudPhase, renderSettings, mountChip, bind, pickFolder, download, onHostMessage, ask, sandboxLoad, askSandboxLoad };
 })();

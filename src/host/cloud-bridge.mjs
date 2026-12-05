@@ -24,15 +24,16 @@
 import { createServer } from "node:http";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync, openSync, readSync, closeSync } from "node:fs";
-import { homedir } from "node:os";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, statfsSync, writeFileSync, openSync, readSync, closeSync } from "node:fs";
+import { cpus, freemem, homedir, loadavg, totalmem } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import net from "node:net";
 
 // 2: answers cloudPing with cloudPong, so the extension can tell a dead connection (a deleted
 // or crashed sandbox whose proxy never closed the socket) from a quiet one.
-export const BRIDGE_VERSION = 2;
+// 3: answers cloudStats with the sandbox's CPU, memory and disk (the panel's usage popover).
+export const BRIDGE_VERSION = 3;
 const PORT = Number(process.env.LIZARD_STUDIO_BRIDGE_PORT || 8789);
 const HOST_DIR = process.env.LIZARD_STUDIO_HOST_DIR || dirname(fileURLToPath(import.meta.url));
 const STUDIO_DIR = process.env.LIZARD_STUDIO_CLOUD_DIR || (existsSync("/workspace") ? "/workspace/.studio" : join(homedir(), ".lizard-studio-cloud"));
@@ -390,6 +391,54 @@ function cloneRepo(url, done) {
   });
 }
 
+// ---- the sandbox's load (the panel's usage popover) -----------------------------------
+//
+// The sandbox is its own VM, so /proc speaks for it alone. CPU is the busy share since the
+// last reading; with no reading in the last 30 s, over a half-second pause.
+
+let cpuLast = null, cpuPct = null;
+function cpuTimes() {
+  try {
+    // user nice system idle iowait irq softirq steal
+    const t = readFileSync("/proc/stat", "utf8").split("\n", 1)[0].trim().split(/\s+/).slice(1, 9).map(Number);
+    return { idle: t[3] + t[4], total: t.reduce((a, b) => a + b, 0), at: Date.now() };
+  } catch { return null; }
+}
+async function cpuBusy() {
+  let now = cpuTimes();
+  if (!now) return null;
+  if (!cpuLast || now.at - cpuLast.at > 30_000) {
+    cpuLast = now;
+    await new Promise((r) => setTimeout(r, 500));
+    now = cpuTimes();
+  } else if (now.at - cpuLast.at < 1000 && cpuPct != null) return cpuPct; // another window just asked
+  const total = now.total - cpuLast.total;
+  if (total > 0) cpuPct = Math.round(100 * Math.min(1, Math.max(0, 1 - (now.idle - cpuLast.idle) / total)));
+  cpuLast = now;
+  return cpuPct;
+}
+// In use: MemTotal - MemAvailable, so the page cache the kernel gives back counts as free.
+function memory() {
+  let total = totalmem(), free = freemem();
+  try {
+    const info = readFileSync("/proc/meminfo", "utf8");
+    const kb = (key) => Number(new RegExp(`^${key}:\\s+(\\d+)`, "m").exec(info)?.[1]) * 1024;
+    if (kb("MemTotal") && kb("MemAvailable") >= 0) { total = kb("MemTotal"); free = kb("MemAvailable"); }
+  } catch {}
+  return { used: total - free, total, pct: Math.round((100 * (total - free)) / total) };
+}
+// Like df: the share is of what a user can fill, so blocks kept for root do not count.
+function disk() {
+  try {
+    const s = statfsSync(WORKSPACE);
+    const used = (s.blocks - s.bfree) * s.bsize, avail = s.bavail * s.bsize;
+    return { path: WORKSPACE, used, total: s.blocks * s.bsize, pct: used + avail ? Math.round((100 * used) / (used + avail)) : 0 };
+  } catch { return null; }
+}
+async function sandboxLoad() {
+  return { cores: cpus().length, cpu: await cpuBusy(), load: loadavg()[0], mem: memory(), disk: disk() };
+}
+
 // ---- WebSocket server (RFC 6455, what Chrome uses) ----------------------------------
 
 const GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -516,6 +565,11 @@ function openPeer(ws) {
         return;
       case "cloudClone":
         cloneRepo(msg.url, (result) => p.send(JSON.stringify({ type: "cloudDone", reqId: msg.reqId, ...result })));
+        return;
+      case "cloudStats":
+        sandboxLoad().then(
+          (load) => { if (p.open) p.send(JSON.stringify({ type: "cloudStats", reqId: msg.reqId, ...load })); },
+          (err) => log("load:", err?.message));
         return;
     }
     if (msg.type === "runtimeAttach") {
