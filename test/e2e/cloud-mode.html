@@ -263,6 +263,13 @@
           });
         }
         window.StudioPrefsSync.createStore(window.chrome);
+        // ?docked=1: the panel as a browser tab (Chats docked beside the chat, resizable).
+        if (new URLSearchParams(location.search).get("docked") === "1") {
+          window.RKPanelWindow = { detached: true, sourceTabId: null, sourceWindow: (cb) => cb && cb(null), activeTab: () => null, transferring: false, prepare: async () => {} };
+          const bed = document.getElementById("bed");
+          bed.classList.add("view");
+          bed.style.width = "100vw"; bed.style.maxWidth = "none";
+        }
         await new Promise((resolve) => window.RKChat.mount(document.getElementById("bed"), resolve));
         window.RKChat.activate && window.RKChat.activate();
         window.__test.mounted = true;

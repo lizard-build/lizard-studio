@@ -1834,6 +1834,44 @@
     }
   }
 
+  // In a browser tab the Chats column is as wide as the user drags its edge (220px up to 60% of
+  // the window), remembered in this browser. A double click puts it back to the default.
+  const CHAT_MENU_W_KEY = "rkChatMenuWidth";
+  function setupChatMenuResize(viewport) {
+    const view = viewport.closest?.(".view") || document.querySelector?.(".view");
+    if (!view?.style || !viewport.appendChild) return;
+    const handle = el("div", "chat-menu-resize");
+    handle.setAttribute("role", "separator");
+    handle.setAttribute("aria-orientation", "vertical");
+    handle.setAttribute("aria-label", "Resize the chat list");
+    handle.title = "Drag to resize. Double-click to reset.";
+    viewport.appendChild(handle);
+    const clamp = (w) => Math.round(Math.max(220, Math.min(w, view.clientWidth * 0.6)));
+    const apply = (w) => { if (w) view.style.setProperty("--chat-menu-w", clamp(w) + "px"); else view.style.removeProperty("--chat-menu-w"); };
+    try { const saved = Number(localStorage.getItem(CHAT_MENU_W_KEY)); if (saved > 0) apply(saved); } catch (_) {}
+    handle.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      handle.setPointerCapture(e.pointerId);
+      const left = view.getBoundingClientRect().left;
+      document.body.classList.add("chat-menu-resizing");
+      const move = (ev) => apply(ev.clientX - left);
+      const up = () => {
+        handle.removeEventListener("pointermove", move);
+        handle.removeEventListener("pointerup", up);
+        handle.removeEventListener("pointercancel", up);
+        document.body.classList.remove("chat-menu-resizing");
+        const w = parseInt(view.style.getPropertyValue("--chat-menu-w"), 10);
+        try { if (w) localStorage.setItem(CHAT_MENU_W_KEY, String(w)); } catch (_) {}
+      };
+      handle.addEventListener("pointermove", move);
+      handle.addEventListener("pointerup", up);
+      handle.addEventListener("pointercancel", up);
+    });
+    handle.addEventListener("dblclick", () => { apply(0); try { localStorage.removeItem(CHAT_MENU_W_KEY); } catch (_) {} });
+    // A narrower window keeps the column inside its 60%.
+    window.addEventListener("resize", () => { const w = parseInt(view.style.getPropertyValue("--chat-menu-w"), 10); if (w) apply(w); });
+  }
   function setupChatMenuScroller(viewport, { initialOpen = false, docked = false } = {}) {
     if (docked) {
       document.body.classList.add("chat-menu-docked");
@@ -1844,6 +1882,7 @@
       els.newChat.setAttribute("aria-label", "New chat");
       finishChatMenuScroll(true);
       viewport.classList.add("ready");
+      setupChatMenuResize(viewport);
       return {
         get targetOpen() { return null; },
         to(open, { focus = false } = {}) {
