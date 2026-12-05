@@ -1,0 +1,16 @@
+{
+  "accountCircle": "user-circle", "add": "plus", "arrowBack": "arrow-left", "arrowForward": "arrow-right",
+  "attachFile": "paperclip", "calendarToday": "calendar-blank", "call": "phone", "camera": "camera",
+  "check": "check", "close": "x", "delete": "trash", "download": "download-simple", "edit": "pencil-simple",
+  "event": "calendar-check", "error": "warning-circle", "fastForward": "fast-forward", "favorite": "heart",
+  "favoriteOff": "heart-break", "folder": "folder", "help": "question", "home": "house", "info": "info",
+  "locationOn": "map-pin", "lock": "lock", "lockOpen": "lock-open", "mail": "envelope-simple", "menu": "list",
+  "moreVert": "dots-three-vertical", "moreHoriz": "dots-three", "notificationsOff": "bell-slash",
+  "notifications": "bell", "pause": "pause", "payment": "credit-card", "person": "user", "phone": "device-mobile",
+  "photo": "image", "play": "play", "print": "printer", "refresh": "arrow-clockwise", "rewind": "rewind",
+  "search": "magnifying-glass", "send": "paper-plane-tilt", "settings": "gear", "share": "share-network",
+  "shoppingCart": "shopping-cart", "skipNext": "skip-forward", "skipPrevious": "skip-back", "star": "star",
+  "starHalf": "star-half", "starOff": "star", "stop": "stop", "upload": "upload-simple", "visibility": "eye",
+  "visibilityOff": "eye-slash", "volumeDown": "speaker-low", "volumeMute": "speaker-none", "volumeOff": "speaker-x",
+  "volumeUp": "speaker-high", "warning": "warning"
+}

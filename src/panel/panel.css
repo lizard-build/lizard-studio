@@ -4962,6 +4962,9 @@ button.model-item:focus-visible, button.mode-item:focus-visible, button.branch-i
   --a2ui-color-border: var(--border-primary);
   --a2ui-border: 1px solid var(--border-primary);
   --a2ui-border-radius: 8px;
+  /* No outside margins or list indents: content lines up with the block's edge. */
+  --a2ui-card-margin: 0; --a2ui-card-padding: 12px 14px; --a2ui-list-padding: 0;
+  --a2ui-image-border-radius: 8px; --a2ui-icon-size: 20px;
   accent-color: #10b981;
 }
 .a2ui-pending, .a2ui-loading { display: flex; align-items: center; gap: 8px; color: var(--text-secondary); font-size: 12px; }
