@@ -85,9 +85,9 @@ test("a browser request is answered on the host that asked", async () => {
 
 test("with the helper here, the cloud's host-level messages stay out and its replay is marked", async () => {
   const { port, local, clouds, got } = await open();
-  local.receive({ type: "ready", version: 44 });
+  local.receive({ type: "ready", version: 45 });
   port.postMessage({ type: "start", id: "b", where: "cloud" });
-  clouds[0].receive({ type: "ready", version: 44 });
+  clouds[0].receive({ type: "ready", version: 45 });
   clouds[0].receive({ type: "event", id: "b", data: { type: "result" } });
   clouds[0].receive({ type: "daemonRestoreDone" });
   clouds[0].receive({ type: "event", id: "b", data: { type: "assistant" } });
@@ -100,7 +100,7 @@ test("no helper here: the cloud is the host, and the panel is told at once", asy
   local.drop("Specified native messaging host not found.");
   assert.equal(clouds.length, 1);
   assert.deepEqual({ ...got[0] }, { type: "hostPlaces", local: false, cloud: true });
-  clouds[0].receive({ type: "ready", version: 44 });
+  clouds[0].receive({ type: "ready", version: 45 });
   clouds[0].receive({ type: "daemonRestoreDone" });
   assert.deepEqual(got.slice(1).map((m) => m.type), ["ready", "daemonRestoreDone"]);
 });
@@ -109,7 +109,7 @@ test("the helper going after it was up closes the port, as before; the cloud dro
   const { port, local, clouds, got } = await open();
   let closed = 0;
   port.onDisconnect.addListener(() => closed++);
-  local.receive({ type: "ready", version: 44 });
+  local.receive({ type: "ready", version: 45 });
   port.postMessage({ type: "start", id: "b", where: "cloud" });
   clouds[0].drop("bridge closed");
   assert.equal(closed, 0);
@@ -152,7 +152,7 @@ test("a cloud that drops before restoring releases this computer's restore", asy
 
 test("an answer to a request during the cloud's restore is not taken for a replay", async () => {
   const { local, port, clouds, got } = await open();
-  local.receive({ type: "ready", version: 44 });
+  local.receive({ type: "ready", version: 45 });
   port.postMessage({ type: "loadTranscript", id: "c", where: "cloud", paged: true, requestId: "r1" });
   clouds[0].receive({ type: "daemonSnapshot", sessions: [] });
   clouds[0].receive({ type: "transcript", id: "c", requestId: "r1", paged: true, events: [], done: true });

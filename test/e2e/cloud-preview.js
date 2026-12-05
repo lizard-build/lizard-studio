@@ -51,7 +51,7 @@
   window.runCloudPreview = async function (screen) {
     const link = document.createElement("link"); link.rel = "stylesheet"; link.href = "cloud-preview.css?t=" + Date.now(); document.head.appendChild(link);
     if (!screen.startsWith("onboard")) {
-      t().emit({ type: "ready", ok: true, version: 44, home: "/root" });
+      t().emit({ type: "ready", ok: true, version: 45, home: "/root" });
       t().emit({ type: "agentReady", agent: "codex", version: 12, ok: true });
       t().emit({ type: "models", agent: "claude", version: 1, defaultModel: "claude-opus-5-5", defaultContextLimit: 1000000,
         models: [{ id: "claude-opus-5-5", label: "Opus 5.5", contextLimit: 1000000 }, { id: "claude-fable-5-2", label: "Fable 5.2", contextLimit: 1000000 }, { id: "claude-sonnet-5-5", label: "Sonnet 5.5", contextLimit: 1000000 }] });

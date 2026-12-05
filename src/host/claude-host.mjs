@@ -253,7 +253,9 @@ function lineJsonReader(onMsg, maxBuf = 32 * 1024 * 1024) {
 //      GitHub, and launchable files are revealed rather than opened.
 // v44: exportChat — packs a chat's folder and session so the panel can move the
 //      chat to the cloud.
-const HOST_VERSION = 44;
+// v45: the move takes folders up to 5 GB, reports how much it packed, and stops
+//      when the panel cancels it.
+const HOST_VERSION = 45;
 
 log("=== host starting ===", "node", process.version, "argv", JSON.stringify(process.argv.slice(2)));
 

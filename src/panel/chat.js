@@ -458,7 +458,7 @@
   // its own in `ready`). Keep in sync with HOST_VERSION in host/claude-host.mjs.
   // A stale host is first asked to update itself (`selfUpdate`, host v4+);
   // the manual install command only shows when that goes unanswered.
-  const EXPECTED_HOST_VERSION = 44;
+  const EXPECTED_HOST_VERSION = 45;
   // How long to wait on a `selfUpdate` reply before deciding the host is too
   // old to have heard the question at all, and how long to give the new copy
   // to come back up once the old one says it's restarting.
@@ -11273,7 +11273,7 @@
     const warn = (text) => systemNote(chat, text, "warn", { ttl: 10000, dismissible: true });
     const cloud = globalThis.StudioCloudPanel;
     if (!cloud?.moveChat || !cloudOn()) { warn("Sign in with Lizard in Settings → Cloud to move chats there."); return; }
-    if (hostVersion < 44) { warn("Moving chats needs a newer helper on this computer. It's updating now, try again in a moment."); return; }
+    if (hostVersion < 45) { warn("Moving chats needs a newer helper on this computer. It's updating now, try again in a moment."); return; }
     if (chat.turnRunning || chat.queue.length || chat.bashRuns.size) { warn("Wait for the chat to finish, or stop it, then move it."); return; }
     chat.moving = true;
     renderTabs();
