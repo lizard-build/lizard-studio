@@ -123,8 +123,47 @@
     }
     return { accessToken: data.access_token, refreshToken: data.refresh_token || null, expiresAt: Date.now() + (Number(data.expires_in) || 3600) * 1000 };
   }
+  // Sign-in runs in an ordinary tab. chrome.identity.launchWebAuthFlow opened a popup window
+  // that Chrome keeps hidden until the first page loads: people never saw it, the button spun
+  // forever, and every later click failed with "Only one web auth flow is allowed at a time"
+  // until Chrome restarted. The tab ends on the redirect URI (no page answers there); the
+  // worker reads the code from the tab's URL and closes the tab. The flow sits in
+  // storage.session, so a worker restarted mid-sign-in still finishes it.
+  const SIGN_IN_KEY = "studioCloudSignIn";
+  let signInFlow = null; // { tabId, redirect, verifier, state }
+  let signInWait = null; // the signIn() call waiting on that tab: { tabId, resolve, reject }
+  const signInLoaded = new Promise((resolve) => {
+    try {
+      chrome.storage.session.get(SIGN_IN_KEY, (d) => { void chrome.runtime.lastError; signInFlow = d?.[SIGN_IN_KEY] || null; resolve(); });
+    } catch (_) { resolve(); }
+  });
+  function saveSignInFlow(value) {
+    signInFlow = value;
+    return new Promise((resolve) => {
+      try {
+        if (value) chrome.storage.session.set({ [SIGN_IN_KEY]: value }, () => { void chrome.runtime.lastError; resolve(); });
+        else chrome.storage.session.remove(SIGN_IN_KEY, () => { void chrome.runtime.lastError; resolve(); });
+      } catch (_) { resolve(); }
+    });
+  }
+  const signInCancelled = () => new CloudError("Sign-in was cancelled.", "SIGN_IN_CANCELLED");
+  function settleSignIn(tabId, error, me) {
+    const wait = signInWait;
+    if (!wait || wait.tabId !== tabId) return;
+    signInWait = null;
+    if (error) wait.reject(error); else wait.resolve(me);
+  }
+
   async function signIn() {
     await ready;
+    await signInLoaded;
+    // Another click starts over: the old tab closes and its call ends quietly.
+    if (signInFlow) {
+      const old = signInFlow.tabId;
+      await saveSignInFlow(null);
+      settleSignIn(old, signInCancelled());
+      chrome.tabs.remove(old).catch(() => {});
+    }
     const redirect = chrome.identity.getRedirectURL();
     const verifier = randomText(48);
     const challenge = b64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
@@ -133,17 +172,42 @@
       response_type: "code", client_id: CLIENT_ID, redirect_uri: redirect, state: st,
       code_challenge: challenge, code_challenge_method: "S256", scope: "mcp",
     });
-    const back = await chrome.identity.launchWebAuthFlow({ url, interactive: true });
+    const tab = await chrome.tabs.create({ url });
+    const done = new Promise((resolve, reject) => { signInWait = { tabId: tab.id, resolve, reject }; });
+    await saveSignInFlow({ tabId: tab.id, redirect, verifier, state: st });
+    return done;
+  }
+  async function completeSignIn(back, flow) {
+    await ready;
     const u = new URL(back);
+    if (u.searchParams.get("error") === "access_denied") throw signInCancelled();
     if (u.searchParams.get("error")) throw new CloudError(u.searchParams.get("error_description") || u.searchParams.get("error"), "SIGN_IN_FAILED");
-    if (u.searchParams.get("state") !== st) throw new CloudError("Sign-in came back for another request. Try again.", "SIGN_IN_FAILED");
+    if (u.searchParams.get("state") !== flow.state) throw new CloudError("Sign-in came back for another request. Try again.", "SIGN_IN_FAILED");
     const code = u.searchParams.get("code");
     if (!code) throw new CloudError("Lizard sent no sign-in code. Try again.", "SIGN_IN_FAILED");
-    await saveAuth(await tokenRequest({ grant_type: "authorization_code", code, redirect_uri: redirect, client_id: CLIENT_ID, code_verifier: verifier }));
+    await saveAuth(await tokenRequest({ grant_type: "authorization_code", code, redirect_uri: flow.redirect, client_id: CLIENT_ID, code_verifier: flow.verifier }));
     const me = await api("GET", "/api/auth/me");
     await saveState({ mode: "cloud", user: { id: me.id, username: me.username || me.githubLogin || "" }, takenOver: undefined, error: undefined });
     return me;
   }
+  // The sign-in tab reached the redirect URI, or closed. Top-level listeners wake the worker.
+  async function signInTabMoved(tabId, back) {
+    await signInLoaded;
+    const flow = signInFlow;
+    if (!flow || flow.tabId !== tabId || !back.startsWith(flow.redirect)) return;
+    await saveSignInFlow(null);
+    chrome.tabs.remove(tabId).catch(() => {});
+    try { settleSignIn(tabId, null, await completeSignIn(back, flow)); }
+    catch (e) { settleSignIn(tabId, e); }
+  }
+  async function signInTabClosed(tabId) {
+    await signInLoaded;
+    if (signInFlow?.tabId !== tabId) return;
+    await saveSignInFlow(null);
+    settleSignIn(tabId, signInCancelled());
+  }
+  chrome.tabs.onUpdated.addListener((tabId, info) => { if (info.url) signInTabMoved(tabId, info.url); });
+  chrome.tabs.onRemoved.addListener((tabId) => { signInTabClosed(tabId); });
 
   // Refresh tokens rotate, and sending a used one revokes the whole chain: only one
   // refresh may be in flight, and only the worker refreshes.

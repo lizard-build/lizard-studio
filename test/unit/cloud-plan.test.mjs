@@ -13,6 +13,7 @@ function loadCloud() {
       onChanged: { addListener: noop },
     },
     runtime: { lastError: undefined },
+    tabs: { onUpdated: { addListener: noop }, onRemoved: { addListener: noop } },
   };
   const ctx = { chrome, console, URL, URLSearchParams, TextEncoder, setTimeout, clearTimeout, setInterval, clearInterval, crypto, btoa };
   ctx.globalThis = ctx;

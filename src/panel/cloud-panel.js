@@ -145,7 +145,8 @@
     if (btn) { btn.disabled = true; btn.classList.add("cloud-busy"); }
     const result = await ask(action, extra);
     if (btn) { btn.disabled = false; btn.classList.remove("cloud-busy"); }
-    lastError = result?.ok ? "" : result?.error || "Something went wrong.";
+    // Closing the sign-in tab is not an error.
+    lastError = result?.ok || result?.code === "SIGN_IN_CANCELLED" ? "" : result?.error || "Something went wrong.";
     if (result?.state) state = { ...state, ...result.state, sizes: result.state.sizes };
     rerender();
     return result;
@@ -362,7 +363,7 @@
     ic.innerHTML = CLOUD_SVG(18);
     offer.append(ic, text, button("cloud-btn small", "Sign in with Lizard", async (e) => {
       const r = await run("signIn", {}, e.currentTarget);
-      if (!r?.ok && r?.error) alertNote(content, r.error);
+      if (!r?.ok && r?.error && r.code !== "SIGN_IN_CANCELLED") alertNote(content, r.error);
     }));
     content.prepend(offer);
   }

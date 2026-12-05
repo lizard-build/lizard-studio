@@ -32,6 +32,7 @@ function load({ tabs = [], oldCloud = null } = {}) {
       onChanged: { addListener() {} },
     },
     runtime: { lastError: undefined },
+    tabs: { onUpdated: { addListener() {} }, onRemoved: { addListener() {} } },
   };
   const ctx = { chrome, console, URL, URLSearchParams, TextEncoder, setTimeout, clearTimeout, setInterval, clearInterval, crypto, btoa };
   ctx.globalThis = ctx;
