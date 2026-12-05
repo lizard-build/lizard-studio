@@ -9271,14 +9271,14 @@
   }
 
   // One popover row, laid out like the desktop app's usage panel: a header line
-  // with the label on the left and a value cluster (optional "Resets …" note +
-  // a bold figure) on the right, then a full-width fill bar underneath.
-  function usageMenuRow(label, pct, value, resets, strongVal, pctCol) {
+  // with the label on the left and a value cluster (an optional note such as
+  // "Resets …" + a bold figure) on the right, then a full-width fill bar underneath.
+  function usageMenuRow(label, pct, value, note, strongVal, pctCol) {
     const r = el("div", "usage-menu-row");
     const head = el("div", "usage-menu-row-head");
     head.appendChild(el("span", "usage-menu-row-label", label));
     const meta = el("div", "usage-menu-row-meta");
-    if (resets) meta.appendChild(el("span", "usage-menu-row-resets", "Resets " + resets));
+    if (note) meta.appendChild(el("span", "usage-menu-row-resets", note));
     // pctCol → fixed-width, right-aligned % cell (plan rows) so it lines up with
     // the loading skeleton and stays put across 5% → 100%. Context-window rows
     // pass a long free-text value instead, so they keep their natural width.
@@ -9339,7 +9339,11 @@
     // chat is running. A custom endpoint has no account behind it and no quota
     // to report, so the section is dropped rather than left as skeletons that
     // shimmer forever waiting for numbers that are never coming.
-    if (chat && customModel(chat.model)) return;
+    const sandboxSec = sandboxLoadSection(chat);
+    if (chat && customModel(chat.model)) {
+      if (sandboxSec) menu.appendChild(sandboxSec);
+      return;
+    }
 
     const onCodex = chat && chat.harness === "codex";
     // A window past its reset no longer means anything, so drop it.
@@ -9349,7 +9353,7 @@
     if (planRows.length) {
       for (const row of planRows) {
         const resets = row.resetsAt ? describeReset(row.resetsAt) : row.resets;
-        planSec.appendChild(usageMenuRow(onCodex ? row.label : normalizeUsageLabel(row.label), row.pct, row.pct + "%", resets, false, true));
+        planSec.appendChild(usageMenuRow(onCodex ? row.label : normalizeUsageLabel(row.label), row.pct, row.pct + "%", resets && "Resets " + resets, false, true));
       }
     } else if (!onCodex) {
       planSec.appendChild(el("div", "usage-menu-head", "Usage unavailable"));
@@ -9367,6 +9371,31 @@
     }
     if (onCodex && codexUsage.error && planRows.length) planSec.appendChild(el("div", "usage-menu-head", codexUsage.error));
     menu.appendChild(planSec);
+    if (sandboxSec) menu.appendChild(sandboxSec);
+  }
+
+  // The cloud sandbox's own load when this chat runs there: CPU (with the 1-minute
+  // load average), memory and the /workspace disk. cloud-panel.js asks the bridge;
+  // watchSandboxLoad keeps it fresh while the popover is open.
+  function sandboxLoadSection(chat) {
+    const cloud = globalThis.StudioCloudPanel;
+    if (!chat || chat.where !== "cloud" || !cloud?.sandboxLoad) return null;
+    const { load, note } = cloud.sandboxLoad();
+    const sec = el("div", "usage-menu-sec");
+    sec.appendChild(el("div", "usage-menu-head", "Cloud sandbox" + (load?.cores ? " · " + load.cores + " vCPU" : "")));
+    if (load) {
+      // "6.0" / "48.9" / "120": GiB, one decimal, none from 100 up.
+      const gb = (n) => (n / 2 ** 30).toFixed(n >= 100 * 2 ** 30 ? 0 : 1);
+      const row = (label, pct, text) => usageMenuRow(label, pct, pct + "%", text, false, true);
+      if (load.cpu != null) sec.appendChild(row("CPU", load.cpu, Number.isFinite(load.load) ? "load " + load.load.toFixed(2) : ""));
+      if (load.mem) sec.appendChild(row("Memory", load.mem.pct, gb(load.mem.used) + " / " + gb(load.mem.total) + " GB"));
+      if (load.disk) sec.appendChild(row("Disk " + load.disk.path, load.disk.pct, gb(load.disk.used) + " / " + gb(load.disk.total) + " GB"));
+    } else if (note) {
+      sec.appendChild(el("div", "usage-menu-head", note));
+    } else {
+      for (const label of ["CPU", "Memory", "Disk /workspace"]) sec.appendChild(usageSkeletonRow(label));
+    }
+    return sec;
   }
 
   // Open the popover on demand (a no-op when it's already up) — where a
@@ -9376,6 +9405,7 @@
     if (!els.usageMenu || menuIsOpen(els.usageMenu)) return;
     renderUsageMenu();
     openMenu(els.usageMenu);
+    watchSandboxLoad();
   }
   function toggleUsageMenu() {
     if (menuIsOpen(els.usageMenu)) return hideUsageMenu();
@@ -9385,9 +9415,30 @@
     if (Date.now() - state.at > USAGE_STALE_MS) refreshUsage(true);
     renderUsageMenu();
     openMenu(els.usageMenu);
+    watchSandboxLoad();
   }
   function hideUsageMenu() {
     closeMenu(els.usageMenu);
+  }
+  // While the popover is open over a cloud chat, the sandbox's load is read
+  // again every few seconds. Closing it, or moving to a chat on this computer,
+  // stops the reads.
+  const SANDBOX_LOAD_MS = 3000;
+  let sandboxLoadTimer = 0;
+  function watchSandboxLoad() {
+    clearInterval(sandboxLoadTimer);
+    const redraw = () => { if (menuIsOpen(els.usageMenu)) renderUsageMenu(); };
+    const tick = () => {
+      const cloud = globalThis.StudioCloudPanel;
+      if (!cloud?.askSandboxLoad || !menuIsOpen(els.usageMenu) || chats.get(activeId)?.where !== "cloud") {
+        clearInterval(sandboxLoadTimer);
+        sandboxLoadTimer = 0;
+        return;
+      }
+      cloud.askSandboxLoad(redraw);
+    };
+    sandboxLoadTimer = setInterval(tick, SANDBOX_LOAD_MS);
+    tick();
   }
 
   // ---- settings modal -------------------------------------------------------

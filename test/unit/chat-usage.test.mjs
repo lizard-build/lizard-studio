@@ -140,11 +140,47 @@ test('rate limit events fill Claude plan rows, persist them and hide windows pas
   scope.renderUsageMenu();
   const plan = scope.els.usageMenu.children[1];
   assert.deepEqual(plan.children.slice(1).map(r => [r.args[0], r.args[2], r.args[3]]),
-    [['5-hour limit', '6%', 'at ' + soon], ['Weekly · all models', '50%', 'at ' + (soon + 86400)]]);
+    [['5-hour limit', '6%', 'Resets at ' + soon], ['Weekly · all models', '50%', 'Resets at ' + (soon + 86400)]]);
   scope.usageState.rows[0].resetsAt = Math.floor(Date.now() / 1000) - 1;
   scope.els.usageMenu = node('div');
   scope.renderUsageMenu();
   assert.deepEqual(scope.els.usageMenu.children[1].children.slice(1).map(r => r.args[0]), ['Weekly · all models']);
+});
+
+test('a cloud chat\'s usage menu ends with the sandbox\'s load; a chat on this computer has none', () => {
+  const { scope, chat } = setup();
+  const node = (tag, cls, text) => ({ tag, cls, text, children: [], appendChild(child) { this.children.push(child); } });
+  let view = {};
+  Object.assign(scope, { el: node, contextLimit: () => 1000000, normalizeUsageLabel: (label) => label,
+    usageMenuRow: (...args) => ({ args }), usageSkeletonRow: (label) => ({ skeleton: label }),
+    StudioCloudPanel: { sandboxLoad: () => view } });
+  vm.runInContext(section('  function renderUsageMenu()', '  // Open the popover on demand'), scope);
+  const render = () => { scope.els = { usageMenu: node('div') }; scope.renderUsageMenu(); return scope.els.usageMenu.children; };
+  chat.ctxTokens = 100;
+  assert.equal(render().length, 2);
+
+  chat.where = 'cloud';
+  let sandbox = render()[2];
+  assert.equal(sandbox.children[0].text, 'Cloud sandbox');
+  assert.deepEqual(sandbox.children.slice(1).map((r) => r.skeleton), ['CPU', 'Memory', 'Disk /workspace']);
+
+  const GB = 2 ** 30;
+  view = { load: { cores: 16, cpu: 4, load: 0.61, mem: { used: 3.4 * GB, total: 31.4 * GB, pct: 11 },
+    disk: { path: '/workspace', used: 5.5 * GB, total: 49 * GB, pct: 12 } } };
+  sandbox = render()[2];
+  assert.equal(sandbox.children[0].text, 'Cloud sandbox · 16 vCPU');
+  assert.deepEqual(sandbox.children.slice(1).map((r) => [r.args[0], r.args[1], r.args[2], r.args[3]]), [
+    ['CPU', 4, '4%', 'load 0.61'], ['Memory', 11, '11%', '3.4 / 31.4 GB'], ['Disk /workspace', 12, '12%', '5.5 / 49.0 GB']]);
+
+  view = { note: 'Paused' };
+  sandbox = render()[2];
+  assert.deepEqual(sandbox.children.map((c) => c.text), ['Cloud sandbox', 'Paused']);
+
+  // A custom endpoint drops the plan section; the sandbox stays.
+  scope.customModel = () => ({ id: 'custom' });
+  const children = render();
+  assert.equal(children.length, 2);
+  assert.equal(children[1].children[0].text, 'Cloud sandbox');
 });
 
 test('the context ring uses the window the CLI reports for the model that answered', () => {
