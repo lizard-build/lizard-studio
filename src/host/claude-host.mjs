@@ -1239,6 +1239,16 @@ class DetachedClaude extends EventEmitter {
   }
 }
 
+// The panel draws A2UI (https://a2ui.org, v1.0, basic catalog) from replies: src/panel/a2ui.js.
+// The same text is in claude-host.mjs and codex-host.mjs; when one changes, both change.
+const A2UI_HINT =
+  "Lizard Studio can show interactive UI in your replies using A2UI v1.0 (a2ui.org). Use it when a small interface serves the user better than text: a form to fill in, choices to pick from, a confirmation, a compact card or table of options. Do not use it for long content, code, or explanations, and use at most one block per reply. " +
+  "Write the block on its own lines: a line with <a2ui-json>, then a JSON array of A2UI messages, then a line with </a2ui-json>. Plain text around it renders as usual. " +
+  "Messages: every message is {\"version\":\"1.0\", <one key>}. Start with {\"createSurface\":{\"surfaceId\":\"<unique id>\",\"catalogId\":\"https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json\"}}, then {\"updateComponents\":{\"surfaceId\":...,\"components\":[...]}} with a flat list where one component has \"id\":\"root\" and parents name children by id, and optionally {\"updateDataModel\":{\"surfaceId\":...,\"path\":\"/\",\"value\":{...}}}. " +
+  "Each component: {\"id\":\"...\",\"component\":\"<Name>\", ...props}. Components and key props: Text(text, variant: body|caption), Image(url), Icon(name), Row and Column(children, justify, align), List(children, direction), Card(child), Tabs(tabs:[{title,child}]), Divider, Button(child: id of a Text, variant: default|primary|borderless, action), TextField(label, value, placeholder, variant: shortText|longText|number|obscured), CheckBox(label, value), ChoicePicker(options:[{label,value}], value, variant: multipleSelection|mutuallyExclusive), Slider(label, value, min, max), DateTimeInput(value, enableDate, enableTime). " +
+  "Bind values to the data model with {\"@path\":\"/form/name\"}; inputs write back to it. Button action: {\"event\":{\"name\":\"submit_form\",\"context\":{\"form\":{\"@path\":\"/form\"}}}}. Join text with {\"@call\":\"formatString\",\"args\":{\"value\":\"Hi ${/form/name}\"}}; there is no + operator. Image urls must be https. " +
+  "When the user presses a button, you receive a message 'A2UI action `<name>` from surface `<id>`' with the action JSON, including its context values. Continue from it; to change the interface, reply with a new block (a new surfaceId).";
+
 // Every claude the host runs goes through here, so the Gatekeeper story is
 // handled in one place for sessions, the command harvest and auth alike.
 // In Lizard Studio's cloud sandbox, the logins connected on the Lizard project's Agents page
@@ -1511,6 +1521,7 @@ function startClaude({ id, cwd, model, effort, permissionMode, resume }) {
     briefing.push(BROWSER_HINT);
   }
   if (existsSync(SKILL_MARKER)) briefing.push(SANDBOX_HINT);
+  briefing.push(A2UI_HINT);
   if (briefing.length) args.push("--append-system-prompt", briefing.join("\n\n"));
 
   log("spawning", CLAUDE, args.join(" "), "cwd=", s.cwd, "id=", id, DETACH ? "(via launchd)" : "(direct)");

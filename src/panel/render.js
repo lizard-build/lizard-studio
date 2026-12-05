@@ -340,6 +340,26 @@
     while (i < lines.length) {
       const line = lines[i];
 
+      // An A2UI interface the agent sent (a2ui.js draws it). Unclosed means it is still
+      // streaming: a placeholder until the closing tag arrives.
+      if (/^\s*<a2ui-json>/.test(line)) {
+        flushList();
+        const body = [line.replace(/^\s*<a2ui-json>/, "")];
+        let closed = false;
+        for (;;) {
+          const cur = body[body.length - 1];
+          const end = cur.indexOf("</a2ui-json>");
+          if (end !== -1) { body[body.length - 1] = cur.slice(0, end); closed = true; break; }
+          i++;
+          if (i >= lines.length) break;
+          body.push(lines[i]);
+        }
+        i++;
+        const json = body.join("\n");
+        root.appendChild(window.RKA2UIBlocks ? window.RKA2UIBlocks.block(json, closed) : codeBlock(json, "json"));
+        continue;
+      }
+
       // fenced code block — may be indented, as inside a list item
       const fence = line.match(FENCE_RE);
       if (fence) {

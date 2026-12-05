@@ -4933,3 +4933,42 @@ button.model-item:focus-visible, button.mode-item:focus-visible, button.branch-i
 .place-menu { min-width: 190px; }
 .cloud-menu .branch-head svg { vertical-align: -1px; }
 .tab-place { display: inline-flex; align-items: center; color: var(--text-tertiary); flex: 0 0 auto; margin-right: 4px; }
+
+/* ---- A2UI interfaces in replies (a2ui.js, vendor/a2ui.js) --------------------------
+   The basic catalog's Lit elements read --a2ui-* custom properties; these put them in
+   Studio's palette (primary as the dashboard's .btn-emerald). */
+.a2ui-block {
+  margin: 8px 0; padding: 12px 14px; border-radius: 12px;
+  background: var(--bg-secondary); border: 1px solid var(--border-primary);
+  --a2ui-font-family: var(--font-family);
+  --a2ui-font-family-title: var(--font-family);
+  --a2ui-color-background: transparent;
+  --a2ui-color-surface: var(--bg-secondary);
+  --a2ui-color-on-background: var(--text-primary);
+  --a2ui-color-on-surface: var(--text-primary);
+  --a2ui-text-color-text: var(--text-primary);
+  --a2ui-text-caption-color: var(--text-secondary);
+  --a2ui-color-primary: #10b981;
+  --a2ui-color-primary-hover: #059669;
+  --a2ui-color-primary-light: rgba(16, 185, 129, 0.16);
+  --a2ui-color-primary-dark: #047857;
+  --a2ui-color-on-primary: #fff;
+  --a2ui-color-secondary: var(--control-secondary);
+  --a2ui-color-secondary-hover: var(--control-secondary-hover);
+  --a2ui-color-on-secondary: var(--text-primary);
+  --a2ui-color-input: var(--bg-primary);
+  --a2ui-color-on-input: var(--text-primary);
+  --a2ui-color-border: var(--border-primary);
+  --a2ui-textfield-color-border-focus: #10b981;
+  --a2ui-border-radius: 8px;
+  --a2ui-textfield-border-radius: 8px;
+  --a2ui-choicepicker-chip-background-selected: rgba(16, 185, 129, 0.16);
+  color: var(--text-primary);
+  font-size: 13px;
+  accent-color: #10b981;
+}
+.a2ui-pending, .a2ui-loading { display: flex; align-items: center; gap: 8px; color: var(--text-secondary); font-size: 12px; }
+.a2ui-loading { padding: 2px 0; }
+.a2ui-spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid rgba(16, 185, 129, 0.25); border-top-color: #10b981; animation: cloud-spin 0.9s linear infinite; flex: 0 0 auto; }
+.a2ui-errors.hidden { display: none; }
+.a2ui-error { margin-top: 8px; font-size: 12px; line-height: 16px; color: #f87171; }

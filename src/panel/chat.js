@@ -3912,7 +3912,13 @@
       if (nl === -1 || nl >= limit) break;
       const line = buf.slice(i, nl);
       const t = line.trim();
-      if (blk.fenceOpen) {
+      // An A2UI block (RKA2UIBlocks) is one piece, like a fence: nothing inside it is a boundary.
+      if (blk.a2uiOpen) {
+        if (t.includes("</a2ui-json>")) { blk.a2uiOpen = false; blk.prevList = false; }
+      } else if (!blk.fenceOpen && /^<a2ui-json>/.test(t) && !t.includes("</a2ui-json>")) {
+        if (blk.cand !== -1) { blk.safe = blk.cand; blk.cand = -1; }
+        blk.a2uiOpen = true;
+      } else if (blk.fenceOpen) {
         // A fence closes on a run of at least as many backticks as opened it.
         const close = /^`{3,}$/.exec(t);
         if (close && close[0].length >= blk.fenceOpen) { blk.fenceOpen = 0; blk.prevList = blk.fenceInList; }
@@ -7711,6 +7717,31 @@
   function claimSession(chat) {
     if (chat.sessionObserver && post({ type: "sessionClaim", id: chat.id })) chat.sessionObserver = false;
   }
+  // A user action in an A2UI interface (a2ui.js): the agent gets the `action` envelope as the
+  // next message in the chat that showed it. Sent through the composer path, so a busy chat
+  // queues it like any message; the user's draft, attachments and context stay where they were.
+  async function sendA2uiAction(element, envelope) {
+    const chat = [...chats.values()].find((c) => c.messagesEl && c.messagesEl.contains(element));
+    if (!chat) return;
+    if (chat.id !== activeId) setActive(chat.id);
+    const a = envelope.action || {};
+    const text = "A2UI action `" + (a.name || "action") + "` from surface `" + (a.surfaceId || "?") + "`:\n```json\n" +
+      JSON.stringify(envelope, null, 2) + "\n```";
+    const draft = els.input.value, contexts = chat.contexts, attachments = chat.attachments, selection = liveSelection;
+    chat.contexts = []; chat.attachments = []; liveSelection = null;
+    els.input.value = text;
+    try { await sendPrompt(); }
+    finally {
+      if (!els.input.value) els.input.value = draft;
+      if (!chat.contexts?.length) chat.contexts = contexts;
+      if (!chat.attachments?.length) chat.attachments = attachments;
+      if (!liveSelection) liveSelection = selection;
+      renderContextChips();
+      renderAttachmentThumbs();
+      autosize();
+    }
+  }
+
   async function sendPrompt() {
     const chat = chats.get(activeId);
     if (!chat) return;
@@ -11609,6 +11640,7 @@
     els.tabs = root.querySelector("#chat-tabs");
     els.setup = root.querySelector("#chat-setup");
     els.stack = root.querySelector("#chat-stack");
+    window.RKA2UIBlocks?.setActionHandler((element, envelope) => { sendA2uiAction(element, envelope); });
     // A cloud chat whose cloud is not up shows the cloud's screens over its messages.
     let lastWake = 0;
     cloudGate = globalThis.StudioCloudPanel?.mountGate(els.stack, {
