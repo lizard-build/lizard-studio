@@ -599,6 +599,125 @@
     return true;
   }
 
+  // ---- moving a chat here from this computer ---------------------------------------------
+  // The helper on this computer packs the chat's folder and saved session into one .tar.gz
+  // (exportChat, host v44+). The panel reads it in chunks and hands them to the bridge (v4+),
+  // a few at a time, and the bridge unpacks it into /workspace and answers with the chat's new
+  // folder. A bridge too old to know the request never answers: OLD_BRIDGE says what to do.
+  const MOVE_CHUNK = 512 * 1024;
+  const MOVE_LANES = 4;
+  const MOVE_WAIT_MS = 30000;
+  const MOVE_WAKE_MS = 4 * 60 * 1000;
+  const MOVE_UNPACK_MS = 15 * 60 * 1000;
+  const OLD_BRIDGE = "The cloud runs an older Lizard Studio. Pause it in Settings → Cloud, then move the chat again: it updates as it wakes.";
+  const localWaiting = new Map(); // "requestId" or "requestId@offset" -> message handler
+  // One request to the bridge; fails with `late` when no answer comes in `ms`.
+  const LATE = "The cloud stopped answering.";
+  function cloudAsk(msg, ms = MOVE_WAIT_MS, late = LATE) {
+    return new Promise((resolve, reject) => {
+      let reqId = null;
+      const timer = setTimeout(() => { pending.delete(reqId); reject(new Error(typeof late === "function" ? late() : late)); }, ms);
+      reqId = request(msg, (r) => {
+        clearTimeout(timer);
+        if (r.ok === false || r.error) reject(new Error(r.error || "The cloud refused."));
+        else resolve(r);
+      });
+    });
+  }
+  // Waits for the cloud to connect, waking it when it sleeps.
+  function cloudAwake(ms = MOVE_WAKE_MS) {
+    return new Promise((resolve, reject) => {
+      const since = Date.now();
+      const check = () => {
+        const phase = cloudPhase();
+        if (phase === "connected") return resolve();
+        if (["signedOut", "chooseSize", "takenOver"].includes(phase) || phase === "error" && Date.now() - since > 15000) {
+          return reject(new Error(status.message || "The cloud isn't available. Open Settings → Cloud."));
+        }
+        if (Date.now() - since > ms) return reject(new Error("The cloud didn't wake up. Try again in a minute."));
+        setTimeout(check, 500);
+      };
+      post({ type: "cloudConnect", where: "cloud" });
+      check();
+    });
+  }
+  // The helper packs the chat; `progress` hears { files, bytes } while it does.
+  function packChat(requestId, chat, progress) {
+    return new Promise((resolve, reject) => {
+      let timer = null;
+      const quiet = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => { localWaiting.delete(requestId); reject(new Error("The helper on this computer stopped answering.")); }, 60000);
+      };
+      localWaiting.set(requestId, (msg) => {
+        if (!msg.done) { quiet(); progress({ step: "pack", files: msg.files || 0, bytes: msg.bytes || 0 }); return; }
+        clearTimeout(timer);
+        localWaiting.delete(requestId);
+        if (msg.ok) resolve(msg); else reject(new Error(msg.error || "Couldn't pack the chat."));
+      });
+      quiet();
+      if (!post({ type: "exportChat", requestId, where: "local", agent: chat.agent, sessionId: chat.sessionId, cwd: chat.cwd })) {
+        clearTimeout(timer);
+        localWaiting.delete(requestId);
+        reject(new Error("The helper on this computer isn't running."));
+      }
+    });
+  }
+  function packedChunk(requestId, offset) {
+    return new Promise((resolve, reject) => {
+      const key = requestId + "@" + offset;
+      const timer = setTimeout(() => { localWaiting.delete(key); reject(new Error("The helper on this computer stopped answering.")); }, MOVE_WAIT_MS);
+      localWaiting.set(key, (msg) => {
+        clearTimeout(timer);
+        localWaiting.delete(key);
+        if (msg.error) reject(new Error(msg.error)); else resolve(msg);
+      });
+      if (!post({ type: "exportChatRead", requestId, offset, where: "local" })) {
+        clearTimeout(timer);
+        localWaiting.delete(key);
+        reject(new Error("The helper on this computer isn't running."));
+      }
+    });
+  }
+  // chat: { agent, sessionId, cwd } on this computer. Resolves to { path, cwd } in the cloud.
+  // `progress` hears { step: "pack" | "upload" | "unpack", files?, bytes?, sent?, size? }.
+  async function moveChat(chat, progress = () => {}) {
+    const requestId = newReq();
+    let uploadId = null;
+    try {
+      progress({ step: "pack", files: 0, bytes: 0 });
+      // The cloud wakes while the folder is packed.
+      const [packed] = await Promise.all([packChat(requestId, chat, progress), cloudAwake()]);
+      const size = packed.size;
+      progress({ step: "upload", sent: 0, size });
+      // Silence from a connected cloud means a bridge that doesn't know the request.
+      const silence = () => (cloudPhase() === "connected" ? OLD_BRIDGE : LATE);
+      uploadId = (await cloudAsk({ type: "cloudUploadStart", size, bytes: packed.bytes }, MOVE_WAIT_MS, silence)).uploadId;
+      let next = 0, sent = 0, failed = null;
+      const lane = async () => {
+        while (next < size && !failed) {
+          const offset = next;
+          next += MOVE_CHUNK;
+          try {
+            const chunk = await packedChunk(requestId, offset);
+            await cloudAsk({ type: "cloudUploadPart", uploadId, offset, data: chunk.data });
+            sent += chunk.n;
+            progress({ step: "upload", sent, size });
+          } catch (e) { failed = failed || e; }
+        }
+      };
+      await Promise.all(Array.from({ length: MOVE_LANES }, lane));
+      if (failed) throw failed;
+      progress({ step: "unpack" });
+      const placed = await cloudAsk({ type: "cloudMoveIn", uploadId }, MOVE_UNPACK_MS);
+      uploadId = null; // the bridge dropped it
+      return { path: placed.path, cwd: placed.cwd, files: packed.files, bytes: packed.bytes, git: packed.git };
+    } finally {
+      post({ type: "exportChatDone", requestId, where: "local" });
+      if (uploadId) post({ type: "cloudUploadCancel", uploadId, where: "cloud" });
+    }
+  }
+
   // ---- the sandbox's load (chat.js's usage popover) -----------------------------------------
   // CPU, memory and /workspace's disk as the bridge (v3+) reads them. Asked only while the cloud
   // is connected, so an open popover never wakes a paused sandbox. An older bridge never answers:
@@ -655,6 +774,11 @@
 
   // Messages from the bridge for this file; returns true when handled.
   function onHostMessage(msg) {
+    // The helper on this computer packing a chat for moveChat.
+    if (msg && (msg.type === "chatExport" || msg.type === "chatExportChunk")) {
+      localWaiting.get(msg.type === "chatExport" ? msg.requestId : msg.requestId + "@" + msg.offset)?.(msg);
+      return true;
+    }
     if (!msg || typeof msg.type !== "string" || !msg.type.startsWith("cloud")) return false;
     if (msg.type === "cloudFile") {
       const d = downloads.get(msg.reqId);
@@ -674,5 +798,5 @@
     return msg.type === "cloudHello";
   }
 
-  window.StudioCloudPanel = { ready, isCloud, storeKey, showOnboarding, hideOnboarding, mountGate, cloudPhase, renderSettings, mountChip, bind, pickFolder, download, onHostMessage, ask, sandboxLoad, askSandboxLoad };
+  window.StudioCloudPanel = { ready, isCloud, storeKey, showOnboarding, hideOnboarding, mountGate, cloudPhase, renderSettings, mountChip, bind, pickFolder, download, onHostMessage, ask, sandboxLoad, askSandboxLoad, moveChat };
 })();

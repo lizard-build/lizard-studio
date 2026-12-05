@@ -274,11 +274,18 @@
         window.RKChat.activate && window.RKChat.activate();
         window.__test.mounted = true;
         if (cloudScenario) {
-          if (cloudScenario.startsWith("mixed")) { window.__test.emit({ type: "ready", ok: true, version: 43, home: "/Users/me", where: "local" }); window.__test.emit({ type: "agentReady", agent: "codex", version: 12, ok: true, where: "local" }); }
-          if (["connected", "settings"].includes(cloudScenario)) { window.__test.emit({ type: "ready", ok: true, version: 43, home: "/root" }); window.__test.emit({ type: "agentReady", agent: "codex", version: 12, ok: false }); }
+          if (cloudScenario.startsWith("mixed")) { window.__test.emit({ type: "ready", ok: true, version: 44, home: "/Users/me", where: "local" }); window.__test.emit({ type: "agentReady", agent: "codex", version: 12, ok: true, where: "local" }); }
+          if (["connected", "settings"].includes(cloudScenario)) { window.__test.emit({ type: "ready", ok: true, version: 44, home: "/root" }); window.__test.emit({ type: "agentReady", agent: "codex", version: 12, ok: false }); }
           await new Promise((r) => setTimeout(r, 3500));
           if (cloudScenario === "settings") { document.querySelector(".cloud-chip")?.click(); await new Promise((r) => setTimeout(r, 300)); }
           if (cloudScenario === "mixedlist") { document.querySelector("#menu-btn")?.click(); await new Promise((r) => setTimeout(r, 400)); }
+          // The dot of a chat on this computer: where it runs, with a move to the cloud.
+          if (cloudScenario === "mixedmove") {
+            document.querySelector("#menu-btn")?.click();
+            await new Promise((r) => setTimeout(r, 400));
+            document.querySelector(".chat-menu-dot.movable")?.click();
+            await new Promise((r) => setTimeout(r, 300));
+          }
           if (cloudScenario === "mixedfolder") { document.querySelector("#folder-btn")?.click(); await new Promise((r) => setTimeout(r, 400)); }
           if (cloudScenario === "mixedplace") { document.querySelector("#place-btn")?.click(); await new Promise((r) => setTimeout(r, 600)); }
           document.title = "CLOUD " + cloudScenario + " errors:" + window.__test.errors.length + " " + (window.__test.errors[0] || "");

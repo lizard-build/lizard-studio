@@ -458,7 +458,7 @@
   // its own in `ready`). Keep in sync with HOST_VERSION in host/claude-host.mjs.
   // A stale host is first asked to update itself (`selfUpdate`, host v4+);
   // the manual install command only shows when that goes unanswered.
-  const EXPECTED_HOST_VERSION = 43;
+  const EXPECTED_HOST_VERSION = 44;
   // How long to wait on a `selfUpdate` reply before deciding the host is too
   // old to have heard the question at all, and how long to give the new copy
   // to come back up once the old one says it's restarting.
@@ -621,7 +621,7 @@
         if (Array.isArray(p.usageLabels) && p.usageLabels.length) usageLabels = p.usageLabels;
         if (Array.isArray(p.tabs) && p.tabs.length) {
           for (const t of p.tabs) {
-            const chat = makeChat({ id: t.id, where: t.where, title: t.title, cwd: t.cwd, harness: t.harness, model: canonicalModel(t.model), effort: t.effort, mode: t.mode, sessionId: t.sessionId, bashHistory: t.bashHistory, lastActivityAt: t.lastActivityAt, draft: t.draft, contexts: t.contexts, attachments: t.attachments, bashMode: t.bashMode, bookmarkColor: t.bookmarkColor, titleEdited: t.titleEdited, closedQuestionIds: t.closedQuestionIds });
+            const chat = makeChat({ id: t.id, where: t.where, title: t.title, cwd: t.cwd, harness: t.harness, model: canonicalModel(t.model), effort: t.effort, mode: t.mode, sessionId: t.sessionId, bashHistory: t.bashHistory, lastActivityAt: t.lastActivityAt, draft: t.draft, contexts: t.contexts, attachments: t.attachments, bashMode: t.bashMode, bookmarkColor: t.bookmarkColor, titleEdited: t.titleEdited, closedQuestionIds: t.closedQuestionIds, moveNote: t.moveNote });
             chat.queue = Array.isArray(t.queue) ? t.queue : [];
             chats.set(chat.id, chat);
             order.push(chat.id);
@@ -644,7 +644,7 @@
     if (owner && els.input) owner.draft = els.input.value;
     const tabs = order.map((id) => {
       const c = chats.get(id);
-      return { queue: (c.queue || []).map(({ text, contexts, attachments, silent, steerFailed, backgroundId }) => ({ text, contexts, attachments, silent, steerFailed, backgroundId })), id: c.id, where: c.where, title: c.title, cwd: c.cwd, harness: c.harness, model: c.model, effort: c.effort, mode: c.mode, sessionId: resumableSessionId(c), bashHistory: (c.bashHistory || []).slice(-40), lastActivityAt: c.lastActivityAt, draft: c.draft, contexts: c.contexts, attachments: c.attachments, bashMode: c.bashMode, bookmarkColor: c.bookmarkColor, titleEdited: c.titleEdited, closedQuestionIds: c.closedQuestionIds || [] };
+      return { queue: (c.queue || []).map(({ text, contexts, attachments, silent, steerFailed, backgroundId }) => ({ text, contexts, attachments, silent, steerFailed, backgroundId })), id: c.id, where: c.where, title: c.title, cwd: c.cwd, harness: c.harness, model: c.model, effort: c.effort, mode: c.mode, sessionId: resumableSessionId(c), bashHistory: (c.bashHistory || []).slice(-40), lastActivityAt: c.lastActivityAt, draft: c.draft, contexts: c.contexts, attachments: c.attachments, bashMode: c.bashMode, bookmarkColor: c.bookmarkColor, titleEdited: c.titleEdited, closedQuestionIds: c.closedQuestionIds || [], moveNote: c.moveNote || null };
     });
     return { tabs, activeId, history, lastCwd, lastCloudCwd, lastWhere, soundOnDone, usageLabels, lastBy, lastHarness,
       lastModel: lastBy.claude.model, lastEffort: lastBy.claude.effort, lastMode: lastBy.claude.mode };
@@ -689,7 +689,7 @@
           chats.set(chat.id, chat);
           els.stack.appendChild(chat.messagesEl);
         }
-        for (const key of ["where", "title", "titleEdited", "bookmarkColor", "cwd", "harness", "model", "effort", "mode", "draft", "contexts", "attachments", "bashMode", "lastActivityAt"]) {
+        for (const key of ["where", "title", "titleEdited", "bookmarkColor", "cwd", "harness", "model", "effort", "mode", "draft", "contexts", "attachments", "bashMode", "lastActivityAt", "moveNote"]) {
           if (saved[key] !== undefined) chat[key] = saved[key];
         }
         if (Array.isArray(saved.closedQuestionIds)) {
@@ -960,6 +960,10 @@
       // The host that runs the chat: this computer's helper or the cloud sandbox (cloud.js).
       where: opts.where === "cloud" ? "cloud" : "local",
       cwd: opts.cwd || null,
+      // Set while the chat moves from this computer to the cloud (moveChatToCloud).
+      moving: false,
+      // After a move, a line the next prompt carries so the agent knows its folder moved.
+      moveNote: typeof opts.moveNote === "string" ? opts.moveNote : null,
       harness: opts.harness || lastHarness || DEFAULT_HARNESS,
       model: opts.model || lastFor(opts.harness || lastHarness).model || defaultModelFor(opts.harness || lastHarness),
       // May stay null on a Codex chat until the catalog arrives — see lastBy.
@@ -1426,9 +1430,9 @@
   // The chat menu's bookmark picker: a small box under the row's bookmark,
   // inside the menu panel so the overlay menu doesn't take a click in it as
   // one outside.
-  let bookmarkMenu = null; // { target, anchor, box }
+  let bookmarkMenu = null; // { kind: "bookmark" | "place", target, anchor, box }
   function toggleBookmarkMenu(anchor, target, fromKeyboard) {
-    const same = bookmarkMenu && bookmarkMenu.target === target;
+    const same = bookmarkMenu && bookmarkMenu.target === target && bookmarkMenu.kind === "bookmark";
     closeBookmarkMenu();
     if (same) return;
     const box = el("div", "chat-bookmark-menu");
@@ -1446,7 +1450,7 @@
     });
     box.appendChild(picker);
     els.chatMenu.querySelector(".chat-menu-panel").appendChild(box);
-    bookmarkMenu = { target, anchor, box };
+    bookmarkMenu = { kind: "bookmark", target, anchor, box };
     anchor.setAttribute("aria-expanded", "true");
     placeBookmarkMenu();
     // A mouse leaves focus on the bookmark; a keyboard moves it to the colors.
@@ -1457,6 +1461,41 @@
     bookmarkMenu.anchor.setAttribute("aria-expanded", "false");
     bookmarkMenu.box.remove();
     bookmarkMenu = null;
+  }
+  // The dot of a chat on this computer opens where it runs, with a move to the cloud. Same box,
+  // placement and closing as the bookmark picker. `target` is an open chat or a history item.
+  function togglePlaceBox(anchor, target, fromKeyboard) {
+    const same = bookmarkMenu && bookmarkMenu.target === target && bookmarkMenu.kind === "place";
+    closeBookmarkMenu();
+    if (same) return;
+    const box = el("div", "chat-bookmark-menu chat-place-menu");
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-label", "Where this chat runs");
+    box.appendChild(el("div", "branch-head", "Runs on"));
+    const here = el("div", "branch-item current");
+    const hereIc = el("span", "branch-item-ic");
+    hereIc.innerHTML = ICON("laptop", 13);
+    const check = el("span", "branch-item-check");
+    check.innerHTML = ICON("check", 13);
+    here.append(hereIc, el("span", "branch-item-name", "This computer"), check);
+    const move = el("button", "branch-item");
+    move.type = "button";
+    const moveIc = el("span", "branch-item-ic");
+    moveIc.innerHTML = CLOUD_ICON.replace(/width="12" height="12"/, 'width="13" height="13"');
+    move.append(moveIc, el("span", "branch-item-name", target.moving ? "Moving to the cloud…" : "Move to the cloud"));
+    move.disabled = !!target.moving;
+    move.addEventListener("click", (e) => {
+      e.stopPropagation();
+      closeBookmarkMenu();
+      const chat = chats.get(target.id) === target ? target : reopenFromHistory(target);
+      if (chat) moveChatToCloud(chat);
+    });
+    box.append(here, move, el("div", "chat-place-note", "Copies the chat and its folder. Git-ignored files stay here, except .env."));
+    els.chatMenu.querySelector(".chat-menu-panel").appendChild(box);
+    bookmarkMenu = { kind: "place", target, anchor, box };
+    anchor.setAttribute("aria-expanded", "true");
+    placeBookmarkMenu();
+    if (fromKeyboard && !move.disabled) move.focus({ preventScroll: true });
   }
   // Under the bookmark, or above it when the panel runs out of room. Closes once
   // the row scrolls out of the list or leaves it.
@@ -2270,10 +2309,30 @@
     // glance. A chat with nothing to say still gets one, drawn hollow, so no
     // title starts a step to the left of its neighbours.
     // A cloud chat's dot is a cloud, coloured by the same states (running, waiting, unread).
-    row.appendChild(el("span", "chat-menu-dot" + ((chat || entry.item)?.where === "cloud" ? " cloud" : "")));
+    // On a chat that runs on this computer, with a Lizard sign-in, the dot is a button: it
+    // opens where the chat runs, with a move to the cloud.
+    const target = chat || entry.item;
+    const inCloud = target?.where === "cloud";
+    const movable = !inCloud && cloudOn();
+    const dot = el(movable ? "button" : "span", "chat-menu-dot" + (inCloud ? " cloud" : "") + (movable ? " movable" : "") + (chat?.moving ? " moving" : ""));
+    if (movable) {
+      dot.type = "button";
+      dot.title = chat?.moving ? "Moving to the cloud…" : "Runs on this computer";
+      dot.setAttribute("aria-label", dot.title);
+      dot.setAttribute("aria-haspopup", "dialog");
+      dot.setAttribute("aria-expanded", "false");
+      if (bookmarkMenu && bookmarkMenu.kind === "place" && bookmarkMenu.target === target) {
+        bookmarkMenu.anchor = dot;
+        dot.setAttribute("aria-expanded", "true");
+      }
+      dot.addEventListener("click", (e) => {
+        e.stopPropagation();
+        togglePlaceBox(dot, target, e.detail === 0);
+      });
+    }
+    row.appendChild(dot);
     // The bookmark follows the dot on every row: an empty outline until it gets
     // a color, so titles keep one starting line either way.
-    const target = chat || entry.item;
     const color = BOOKMARK_COLORS.find((c) => c.id === target.bookmarkColor);
     const bookmark = el("button", "chat-menu-bookmark" + (color ? " set" : ""));
     bookmark.type = "button";
@@ -2284,7 +2343,7 @@
     bookmark.setAttribute("aria-label", bookmark.title);
     bookmark.setAttribute("aria-haspopup", "dialog");
     bookmark.setAttribute("aria-expanded", "false");
-    if (bookmarkMenu && bookmarkMenu.target === target) {
+    if (bookmarkMenu && bookmarkMenu.kind === "bookmark" && bookmarkMenu.target === target) {
       bookmarkMenu.anchor = bookmark;
       bookmark.setAttribute("aria-expanded", "true");
     }
@@ -2338,8 +2397,9 @@
     history = history.filter((h) => h !== item);
     // Keep the conversation's own place in the menu — reopening a tab isn't the
     // conversation moving.
-    createChat({ title: item.title, where: item.where, cwd: item.cwd, harness: item.harness, model: item.model, effort: item.effort, mode: item.mode, sessionId: item.sessionId, lastActivityAt: item.ts, bookmarkColor: item.bookmarkColor, titleEdited: item.titleEdited });
+    const chat = createChat({ title: item.title, where: item.where, cwd: item.cwd, harness: item.harness, model: item.model, effort: item.effort, mode: item.mode, sessionId: item.sessionId, lastActivityAt: item.ts, bookmarkColor: item.bookmarkColor, titleEdited: item.titleEdited });
     savePrefs();
+    return chat;
   }
 
   // ---- message rendering (per chat) -----------------------------------------
@@ -7133,7 +7193,8 @@
 
   // ---- session control ------------------------------------------------------
   function startChatSession(chat, resume) {
-    if (chat.sessionObserver || applyingSharedPrefs) return;
+    // Mid-move the chat runs nowhere; moveChatToCloud starts it in the cloud.
+    if (chat.sessionObserver || applyingSharedPrefs || chat.moving) return;
     if (!hostReady || !harnessReady[chat.harness || DEFAULT_HARNESS]) return;
     // Never spawn a session in an unspecified directory — wait for an explicit
     // folder pick. The empty-state setup chips stay visible so the user knows.
@@ -7755,6 +7816,11 @@
   async function sendPrompt() {
     const chat = chats.get(activeId);
     if (!chat) return;
+    // The draft waits: it goes to the cloud once the chat lands there.
+    if (chat.moving) {
+      systemNote(chat, "This chat is moving to the cloud. Send this when it's there.", "warn", { ttl: 6000, dismissible: true });
+      return;
+    }
     claimSession(chat);
     const text = els.input.value.trim();
     // Bash mode ("!"): run the line as a local shell command in the tab's cwd
@@ -8204,7 +8270,9 @@
     // The CLI answers a bare /usage (or /usage-credits, /extra-usage) with a
     // synthetic, zero-turn plain-text reply — swap it for a progress-bar card.
     chat.pendingUsageCard = /^\/(usage|usage-credits|extra-usage)\s*$/.test(text);
-    const extra = tabsBlock + ctx + bashBlock;
+    // After a move to the cloud, once: where the folder went (moveChatToCloud).
+    const moveBlock = isCommand || !chat.moveNote ? "" : chat.moveNote + "\n\n";
+    const extra = moveBlock + tabsBlock + ctx + bashBlock;
     // Wrap injected context in invisible sentinels so replayTranscript() can
     // strip it back out on reload — the live bubble above already shows just
     // the literal typed text, and replay should match that.
@@ -8233,6 +8301,7 @@
     // The post reached the host — the one-time tab snapshot is now delivered.
     if (chat.harness === "codex") chat.codexHasSubmittedTurn = true;
     if (tabsBlock) chat.tabsContextSent = true;
+    if (moveBlock) { chat.moveNote = null; savePrefs(); }
     // Kept so an auth-revoked failure can re-send this prompt after re-login.
     chat.lastSentPrompt = { text, attachments: attachments.slice() };
     // A /usage-family command is a zero-turn side query — its reply is a
@@ -11177,7 +11246,7 @@
   // Like an agent switch: an empty chat moves (in the place's last folder), a chat with a
   // conversation stays and a new chat opens in the other place.
   function choosePlace(chat, where) {
-    if (!chat || (chat.where === "cloud" ? "cloud" : "local") === where) return;
+    if (!chat || chat.moving || (chat.where === "cloud" ? "cloud" : "local") === where) return;
     const cwd = where === "cloud" ? (lastCloudCwd || "/workspace") : lastCwd;
     if ((!chat.empty && !chatHasEmptyView(chat)) || chat.turnRunning || chat.queue.length) {
       lastWhere = where;
@@ -11191,6 +11260,62 @@
     savePrefs();
     syncComposer();
     renderTabs();
+  }
+
+  // Moves a chat with a conversation from this computer to the cloud: the helper packs its folder
+  // and session, the bridge unpacks them into /workspace (cloud-panel.js moveChat), and the chat
+  // resumes there on the same session. Nothing on this computer is changed or deleted. A chat
+  // with nothing said yet just changes place, as from the place chip.
+  async function moveChatToCloud(chat) {
+    if (!chat || chat.moving || chat.where === "cloud") return;
+    const sessionId = resumableSessionId(chat);
+    if (!sessionId || !chat.cwd) { choosePlace(chat, "cloud"); return; }
+    const warn = (text) => systemNote(chat, text, "warn", { ttl: 10000, dismissible: true });
+    const cloud = globalThis.StudioCloudPanel;
+    if (!cloud?.moveChat || !cloudOn()) { warn("Sign in with Lizard in Settings → Cloud to move chats there."); return; }
+    if (hostVersion < 44) { warn("Moving chats needs a newer helper on this computer. It's updating now, try again in a moment."); return; }
+    if (chat.turnRunning || chat.queue.length || chat.bashRuns.size) { warn("Wait for the chat to finish, or stop it, then move it."); return; }
+    chat.moving = true;
+    renderTabs();
+    // The agent here stops first, so the session can't change while it is copied.
+    if (chat.started) { post({ type: "close", id: chat.id, where: "local" }); chat.started = false; }
+    const note = systemNote(chat, "Moving to the cloud…");
+    const say = (text) => { note.lastElementChild.textContent = text; };
+    const mb = (n) => (n / 1048576).toFixed(n < 10 * 1048576 ? 1 : 0) + " MB";
+    const from = chat.cwd;
+    try {
+      const moved = await cloud.moveChat({ agent: chat.harness || DEFAULT_HARNESS, sessionId, cwd: from }, (p) => {
+        if (p.step === "pack") say(`Moving to the cloud: packing the folder${p.files ? ` (${p.files.toLocaleString()} files)` : ""}…`);
+        else if (p.step === "upload") say(`Moving to the cloud: uploading ${mb(p.sent || 0)} of ${mb(p.size || 0)}…`);
+        else if (p.step === "unpack") say("Moving to the cloud: unpacking…");
+      });
+      chat.where = "cloud";
+      chat.cwd = moved.cwd;
+      rememberCwd(moved.cwd, "cloud");
+      chat.isRepo = false;
+      chat.branch = null;
+      chat.branchRequested = false;
+      chat.branches = [];
+      chat.diffFiles = [];
+      chat.diffInsertions = 0;
+      chat.diffDeletions = 0;
+      chat.diffDrawerOpen = false;
+      chat.diffCollapsedFiles.clear();
+      chat.moveNote = `[Lizard Studio: the user moved this chat from their computer to their Lizard cloud sandbox. The folder ${from} is now ${moved.cwd}; earlier messages still show the old paths. Git-ignored files such as node_modules and builds stayed behind (.env files came along), so install dependencies before running the project.]`;
+      say(`Moved to the cloud: ${moved.cwd}`);
+      chat.moving = false;
+      savePrefs();
+      if (chat.id === activeId) syncComposer();
+      requestBranches(chat);
+      requestGitDiff(chat);
+      if (chat.id === activeId) startChatSession(chat);
+    } catch (e) {
+      note.remove();
+      warn(`Couldn't move the chat: ${String(e?.message || e).replace(/[.\s]*$/, ".")} It still runs on this computer.`);
+    } finally {
+      chat.moving = false;
+      renderTabs();
+    }
   }
 
   function toggleHarnessMenu() {
@@ -11353,6 +11478,7 @@
   // The folder picker. Signed in with Lizard: one menu with this computer (the OS dialog) and
   // the cloud's /workspace; the place picked is where the chat runs. Else the OS dialog.
   function requestFolder(chat) {
+    if (chat.moving) return true;
     // The place chip says where; this picks a folder there.
     if (chat.where === "cloud" && globalThis.StudioCloudPanel) {
       return globalThis.StudioCloudPanel.pickFolder(chat, {

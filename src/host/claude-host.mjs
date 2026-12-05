@@ -50,6 +50,10 @@
 //   { type:"gitBranches", id, cwd }                                list local branches + current
 //   { type:"checkoutBranch", id, cwd, branch }                     git checkout <branch>
 //   { type:"gitDiff", id, cwd }                                    working-tree diff vs HEAD (+ untracked files)
+//   { type:"exportChat", requestId, agent, sessionId, cwd }        pack a chat's folder and session for a move
+//                                                                 to the cloud (→ chatExport)
+//   { type:"exportChatRead", requestId, offset }                   one chunk of the packed chat (→ chatExportChunk)
+//   { type:"exportChatDone", requestId }                           drop the packed chat
 //   { type:"configRead",  id, key, scope, cwd }                    read a settings file (→ configRead reply).
 //                                                                 key: "claudemd" | "hooks" | "mcp" | "plugins";
 //                                                                 scope: "project" | "user"
@@ -79,6 +83,9 @@
 //   { type:"folder",  id, path }                               null path == cancelled
 //   { type:"fileStashed", id, reqId, ok, name, path?, error? } reply to stashFile
 //   { type:"openPath", id, path, ok, error? }                  reply to openPath
+//   { type:"chatExport", requestId, done?, ok?, size?, files?,   exportChat's progress (files, bytes) and,
+//     bytes?, name?, error? }                                   with done, its result
+//   { type:"chatExportChunk", requestId, offset, data, n, done } base64 bytes of the packed chat
 //   { type:"gitBranches", id, cwd, isRepo, current, branches, checkedOut? }
 //   { type:"gitDiff", id, cwd, isRepo, files, insertions, deletions }
 //   { type:"configRead",  id, key, scope, ok, content?, path?, exists?, error? }
@@ -98,17 +105,17 @@
 
 import { spawn, execFile, execSync } from "node:child_process";
 import { randomBytes, createHash } from "node:crypto";
-import { gunzipSync } from "node:zlib";
-import { existsSync, readFileSync, appendFileSync, readdirSync, mkdirSync, writeFileSync, renameSync, statSync, realpathSync, createReadStream, chmodSync, unlinkSync, rmSync } from "node:fs";
+import { createGzip, gunzipSync } from "node:zlib";
+import { existsSync, readFileSync, appendFileSync, readdirSync, mkdirSync, writeFileSync, renameSync, statSync, realpathSync, createReadStream, createWriteStream, chmodSync, unlinkSync, rmSync, openSync, readSync, closeSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { homedir, userInfo, tmpdir } from "node:os";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import net from "node:net";
 import https from "node:https";
 import readline from "node:readline";
-import { open as openFileHandle } from "node:fs/promises";
+import { open as openFileHandle, lstat as lstatAsync, readdir as readdirAsync, readlink as readlinkAsync, realpath as realpathAsync } from "node:fs/promises";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // Old installers point launch.sh at this file. Self-update replaces the host
@@ -243,7 +250,9 @@ function lineJsonReader(onMsg, maxBuf = 32 * 1024 * 1024) {
 // v42: browser reads are scoped to the chat's attached tab (other tabs and the
 //      tab list ask first), the lizard skill is bundled instead of fetched from
 //      GitHub, and launchable files are revealed rather than opened.
-const HOST_VERSION = 43;
+// v44: exportChat — packs a chat's folder and session so the panel can move the
+//      chat to the cloud.
+const HOST_VERSION = 44;
 
 log("=== host starting ===", "node", process.version, "argv", JSON.stringify(process.argv.slice(2)));
 
@@ -2621,6 +2630,278 @@ function synthesizeAddedFileDiff(dir, path) {
   }
 }
 
+// ---- moving a chat to the cloud ---------------------------------------------
+// The dot in the panel's chat list moves a chat from this computer to the
+// user's Lizard sandbox. This host packs the chat's folder and its saved session
+// into one .tar.gz; the panel reads it in chunks and hands them to the cloud
+// bridge (cloud-bridge.mjs, cloudMoveIn), which unpacks the folder into
+// /workspace and puts the session where `claude --resume` (or Codex) finds it.
+//
+// What goes: in a git repository, the files git tracks or would track (so
+// .gitignore leaves node_modules and builds behind), the .git folder (branches,
+// history and stashes come along) and ignored .env files, which the app usually
+// needs to run; elsewhere, every file but a few heavy folders (MOVE_SKIP).
+// Inside the archive:
+//   studio-move.json  what the bridge needs to place it (see exportChat)
+//   project/…         the folder; the repository's top when the chat runs inside one
+//   session/…         Claude: <id>.jsonl, its <id>/ folder (subagents, large
+//                     tool results) and the project's memory/; Codex:
+//                     <yyyy>/<mm>/<dd>/rollout-….jsonl
+const MOVE_MAX_BYTES = 500 * 1024 * 1024;
+const MOVE_CHUNK = 512 * 1024;
+const MOVE_DIR = join(tmpdir(), `lizard-studio-move-${process.pid}`);
+const MOVE_KEEP_MS = 60 * 60 * 1000;
+const MOVE_SKIP = new Set(["node_modules", ".venv", "venv", "__pycache__", ".next", ".nuxt", ".turbo", ".cache", ".parcel-cache", ".gradle", ".DS_Store"]);
+const MOVE_ENV_RE = /^\.env(\.[\w.-]+)?$/;
+const moveExports = new Map(); // requestId -> { file, size, timer }
+
+function moveGit(args, cwd) {
+  return new Promise((resolve) => execFile("git", args, { cwd, env: CHILD_ENV, encoding: "buffer", maxBuffer: 256 * 1024 * 1024 },
+    (err, out) => resolve(err ? null : out.toString("utf8"))));
+}
+
+// Counts what the archive will carry and stops the walk once it is over the limit. A long
+// walk reports every second, so the panel knows the helper is still at it.
+function moveBudget(progress) {
+  return {
+    bytes: 0,
+    files: 0,
+    told: Date.now(),
+    add(st) {
+      if (!st.isFile()) return;
+      this.files++;
+      this.bytes += st.size;
+      if (this.bytes > MOVE_MAX_BYTES) throw new Error(`The folder is over ${MOVE_MAX_BYTES / 1024 / 1024} MB without its git-ignored files, too big to move.`);
+      if (Date.now() - this.told > 1000) { this.told = Date.now(); progress({ files: this.files, bytes: this.bytes }); }
+    },
+  };
+}
+
+// A folder as the archive stores it: one entry per folder, file and symlink
+// (links are kept, never followed), folders included because git needs its
+// empty ones under .git.
+async function moveWalk(abs, rel, out, budget, skip) {
+  const st = await lstatAsync(abs);
+  out.push({ rel, abs, st });
+  if (!st.isDirectory()) { budget.add(st); return; }
+  for (const name of (await readdirAsync(abs)).sort()) {
+    if (skip && MOVE_SKIP.has(name)) continue;
+    await moveWalk(join(abs, name), rel + "/" + name, out, budget, skip);
+  }
+}
+
+async function moveProjectFiles(cwd, progress) {
+  const top = (await moveGit(["rev-parse", "--show-toplevel"], cwd))?.trim();
+  const root = await realpathAsync(top || cwd);
+  const cwdRel = relative(root, await realpathAsync(cwd)).split(sep).join("/");
+  const budget = moveBudget(progress);
+  const entries = [];
+  if (top) {
+    const listed = await moveGit(["ls-files", "-z", "--cached", "--others", "--exclude-standard"], root);
+    if (listed == null) throw new Error("git couldn't list the repository's files.");
+    const names = new Set(listed.split("\0").filter(Boolean));
+    const ignored = await moveGit(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"], root);
+    for (const n of (ignored || "").split("\0")) if (n && !n.endsWith("/") && MOVE_ENV_RE.test(n.split("/").pop())) names.add(n);
+    for (const n of [...names].sort()) {
+      const abs = join(root, n);
+      const st = await lstatAsync(abs).catch(() => null); // deleted but not committed yet
+      if (!st) continue;
+      if (st.isDirectory()) await moveWalk(abs, n, entries, budget, true); // a submodule
+      else { budget.add(st); entries.push({ rel: n, abs, st }); }
+    }
+    // A .git file (a worktree, a submodule) points outside the folder: the copy is not a repository.
+    const dotGit = join(root, ".git");
+    if ((await lstatAsync(dotGit).catch(() => null))?.isDirectory()) await moveWalk(dotGit, ".git", entries, budget, false);
+  } else {
+    for (const name of (await readdirAsync(root)).sort()) {
+      if (!MOVE_SKIP.has(name)) await moveWalk(join(root, name), name, entries, budget, true);
+    }
+  }
+  return { root, cwdRel, git: !!top, entries, budget };
+}
+
+// Codex keeps a thread as ~/.codex/sessions/<yyyy>/<mm>/<dd>/rollout-<time>-<id>.jsonl.
+async function moveFindRollout(base, id, rel = "", depth = 0) {
+  const names = await readdirAsync(join(base, rel)).catch(() => []);
+  const hit = names.find((n) => n.startsWith("rollout-") && n.endsWith(`-${id}.jsonl`));
+  if (hit) return rel ? rel + "/" + hit : hit;
+  if (depth >= 3) return null;
+  for (const n of names.filter((x) => /^\d+$/.test(x)).sort().reverse()) {
+    const found = await moveFindRollout(base, id, rel ? rel + "/" + n : n, depth + 1);
+    if (found) return found;
+  }
+  return null;
+}
+
+async function moveSessionFiles(agent, sessionId, cwd, budget) {
+  if (!/^[A-Za-z0-9-]{8,80}$/.test(String(sessionId || ""))) return null;
+  const entries = [];
+  if (agent === "codex") {
+    const base = join(process.env.CODEX_HOME || join(homedir(), ".codex"), "sessions");
+    const rel = await moveFindRollout(base, sessionId);
+    if (!rel) return null;
+    await moveWalk(join(base, rel), "session/" + rel, entries, budget, false);
+    return { kind: "codex", path: rel, entries };
+  }
+  const file = findTranscript(sessionId, cwd);
+  if (!file) return null;
+  await moveWalk(file, `session/${sessionId}.jsonl`, entries, budget, false);
+  const extra = join(dirname(file), sessionId);
+  if (existsSync(extra)) await moveWalk(extra, "session/" + sessionId, entries, budget, false);
+  // Claude's auto memory for the folder lives next to its sessions.
+  const memory = join(dirname(file), "memory");
+  if (existsSync(memory)) await moveWalk(memory, "session/memory", entries, budget, false);
+  return { kind: "claude", path: sessionId + ".jsonl", entries };
+}
+
+// ---- a ustar writer (pax records for long or non-ASCII names) -----------------
+const tarOctal = (n, width) => Math.max(0, Math.floor(n)).toString(8).padStart(width - 1, "0") + "\0";
+const tarPad = (size) => Buffer.alloc((512 - (size % 512)) % 512);
+function tarHeader(name, { size = 0, mode = 0o644, mtime = 0, type = "0", link = "" } = {}) {
+  const h = Buffer.alloc(512);
+  h.write(name, 0, 100, "utf8");
+  h.write(tarOctal(mode & 0o7777, 8), 100, "ascii");
+  h.write(tarOctal(0, 8), 108, "ascii");
+  h.write(tarOctal(0, 8), 116, "ascii");
+  h.write(tarOctal(size, 12), 124, "ascii");
+  h.write(tarOctal(mtime, 12), 136, "ascii");
+  h.write("        ", 148, "ascii");
+  h.write(type, 156, "ascii");
+  h.write(link, 157, 100, "utf8");
+  h.write("ustar\u000000", 257, "ascii");
+  let sum = 0;
+  for (const b of h) sum += b;
+  h.write(sum.toString(8).padStart(6, "0") + "\0 ", 148, "ascii");
+  return h;
+}
+// "<length> <key>=<value>\n", where the length counts its own digits.
+function tarPaxRecord(key, value) {
+  const n = Buffer.byteLength(` ${key}=${value}\n`);
+  let len = n + String(n).length;
+  while (len !== n + String(len).length) len = n + String(len).length;
+  return `${len} ${key}=${value}\n`;
+}
+
+async function tarEntry(put, name, st, abs) {
+  const type = st.isDirectory() ? "5" : st.isSymbolicLink() ? "2" : st.isFile() ? "0" : null;
+  if (!type) return; // sockets, pipes, devices
+  const link = type === "2" ? await readlinkAsync(abs).catch(() => null) : "";
+  // A file that can't be read now is left out rather than half written.
+  const fh = type === "0" ? await openFileHandle(abs, "r").catch(() => null) : null;
+  if (link == null || (type === "0" && !fh)) { log("move: skipped", abs); return; }
+  try {
+    const size = type === "0" ? st.size : 0;
+    const plain = (s) => /^[\x20-\x7e]*$/.test(s);
+    if (name.length > 100 || link.length > 100 || !plain(name) || !plain(link)) {
+      const pax = Buffer.from(tarPaxRecord("path", name) + (link ? tarPaxRecord("linkpath", link) : ""), "utf8");
+      await put(tarHeader("PaxHeader", { size: pax.length, type: "x" }));
+      await put(pax);
+      await put(tarPad(pax.length));
+    }
+    const short = (s) => s.replace(/[^\x20-\x7e]/g, "_").slice(-100);
+    await put(tarHeader(short(name), { size, mode: st.mode, mtime: st.mtimeMs / 1000, type, link: short(link) }));
+    if (!fh) return;
+    // Exactly the size in the header: a file that grew is cut, one that shrank is padded.
+    let left = size;
+    while (left > 0) {
+      const buf = Buffer.allocUnsafe(Math.min(left, 1024 * 1024));
+      const { bytesRead } = await fh.read(buf, 0, buf.length, size - left);
+      if (!bytesRead) { await put(Buffer.alloc(left)); break; }
+      await put(buf.subarray(0, bytesRead));
+      left -= bytesRead;
+    }
+    await put(tarPad(size));
+  } finally {
+    await fh?.close();
+  }
+}
+
+async function moveWriteArchive(file, manifest, groups, progress) {
+  const gz = createGzip({ level: 4 });
+  const out = createWriteStream(file, { mode: 0o600 });
+  const done = new Promise((resolve, reject) => {
+    out.on("finish", resolve);
+    out.on("error", reject);
+    gz.on("error", reject);
+  });
+  gz.pipe(out);
+  const put = (buf) => (gz.write(buf) ? null : new Promise((resolve) => gz.once("drain", resolve)));
+  const json = Buffer.from(JSON.stringify(manifest), "utf8");
+  await put(tarHeader("studio-move.json", { size: json.length, mtime: Date.now() / 1000 }));
+  await put(json);
+  await put(tarPad(json.length));
+  let files = 0, bytes = 0, told = Date.now();
+  for (const { prefix, entries } of groups) {
+    for (const e of entries) {
+      await tarEntry(put, prefix + e.rel + (e.st.isDirectory() ? "/" : ""), e.st, e.abs);
+      if (e.st.isFile()) { files++; bytes += e.st.size; }
+      if (Date.now() - told > 1000) { told = Date.now(); progress({ files, bytes }); }
+    }
+  }
+  gz.end(Buffer.alloc(1024));
+  await done;
+}
+
+async function exportChat(msg) {
+  const { requestId } = msg;
+  if (!requestId) return;
+  const reply = (extra) => send({ type: "chatExport", requestId, ...extra });
+  try {
+    const cwd = msg.cwd;
+    if (typeof cwd !== "string" || !isAbsolute(cwd) || !existsSync(cwd)) throw new Error("The chat's folder isn't on this computer any more.");
+    reply({ files: 0, bytes: 0 });
+    const project = await moveProjectFiles(cwd, (p) => reply(p));
+    const session = await moveSessionFiles(msg.agent, msg.sessionId, cwd, project.budget);
+    if (!session) throw new Error("This chat's saved history isn't on this computer.");
+    // The folders the session's `cwd` fields can name: as the chat saw it, and resolved.
+    const tail = project.cwdRel ? "/" + project.cwdRel : "";
+    const seen = cwd.replace(/[\\/]+$/, "");
+    const roots = [...new Set([tail && seen.endsWith(tail) ? seen.slice(0, -tail.length) : tail ? null : seen, project.root].filter(Boolean))];
+    const manifest = { v: 1, agent: session.kind, sessionId: msg.sessionId, name: basename(project.root),
+      cwdRel: project.cwdRel, roots, git: project.git, session: { kind: session.kind, path: session.path } };
+    mkdirSync(MOVE_DIR, { recursive: true, mode: 0o700 });
+    const file = join(MOVE_DIR, randomBytes(8).toString("hex") + ".tar.gz");
+    await moveWriteArchive(file, manifest, [
+      { prefix: "project/", entries: project.entries },
+      { prefix: "", entries: session.entries },
+    ], (p) => reply(p));
+    const size = statSync(file).size;
+    const timer = setTimeout(() => dropChatExport(requestId), MOVE_KEEP_MS);
+    timer.unref?.();
+    moveExports.set(requestId, { file, size, timer });
+    log("move: packed", project.budget.files, "files,", project.budget.bytes, "bytes ->", size, "bytes");
+    reply({ done: true, ok: true, size, files: project.budget.files, bytes: project.budget.bytes, name: manifest.name, git: project.git });
+  } catch (e) {
+    log("move: pack failed", e?.message);
+    reply({ done: true, ok: false, error: e?.message || String(e) });
+  }
+}
+
+function exportChatRead(msg) {
+  const x = moveExports.get(msg.requestId);
+  const offset = Math.max(0, Math.floor(Number(msg.offset) || 0));
+  const base = { type: "chatExportChunk", requestId: msg.requestId, offset };
+  if (!x) { send({ ...base, error: "The packed chat is gone. Move it again." }); return; }
+  try {
+    const fd = openSync(x.file, "r");
+    const buf = Buffer.alloc(Math.max(0, Math.min(MOVE_CHUNK, x.size - offset)));
+    let n = 0;
+    try { n = buf.length ? readSync(fd, buf, 0, buf.length, offset) : 0; } finally { closeSync(fd); }
+    send({ ...base, data: buf.subarray(0, n).toString("base64"), n, done: offset + n >= x.size });
+  } catch (e) {
+    send({ ...base, error: e.message });
+  }
+}
+
+function dropChatExport(requestId) {
+  const x = moveExports.get(requestId);
+  if (!x) return;
+  clearTimeout(x.timer);
+  moveExports.delete(requestId);
+  rmSync(x.file, { force: true });
+}
+process.on("exit", () => { try { rmSync(MOVE_DIR, { recursive: true, force: true }); } catch {} });
+
 // ---- transcript replay ------------------------------------------------------
 // The panel only keeps a conversation in the page DOM — reloading the side panel
 // wipes it. But `claude` persists every session as a JSONL transcript under
@@ -3288,6 +3569,15 @@ function handle(msg) {
       break;
     case "gitDiff":
       gitDiff(id, msg.cwd);
+      break;
+    case "exportChat":
+      exportChat(msg);
+      break;
+    case "exportChatRead":
+      exportChatRead(msg);
+      break;
+    case "exportChatDone":
+      dropChatExport(msg.requestId);
       break;
     case "remoteControl":
       remoteControl(id, msg);

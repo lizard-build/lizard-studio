@@ -106,6 +106,11 @@ await test("shared operations from a Codex chat reach the host that implements t
   includes(out.chunk, "shared-op-ok", "the composer's shell mode broke for a Codex chat");
   const exit = await p.wait((m) => m.type === "bashExit" && m.execId === "e1", 15000, "bash exit");
   equal(exit.code, 0, "shell command failed");
+  // Packing a chat for the cloud: the Claude host packs either agent's session.
+  p.send({ type: "exportChat", requestId: "mv1", agent: "codex", sessionId: "00000000-0000-0000-0000-000000000000", cwd: WORK });
+  const packed = await p.wait((m) => m.type === "chatExport" && m.requestId === "mv1" && m.done, 15000, "chatExport");
+  equal(packed.ok, false, "a thread that doesn't exist was packed");
+  includes(packed.error, "saved history", "the move's answer came from the wrong host");
   p.kill();
 });
 

@@ -24,7 +24,7 @@
 import { createServer } from "node:http";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, statfsSync, writeFileSync, openSync, readSync, closeSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, statfsSync, writeFileSync, writeSync, openSync, readSync, closeSync } from "node:fs";
 import { cpus, freemem, homedir, loadavg, totalmem } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,7 +33,8 @@ import net from "node:net";
 // 2: answers cloudPing with cloudPong, so the extension can tell a dead connection (a deleted
 // or crashed sandbox whose proxy never closed the socket) from a quiet one.
 // 3: answers cloudStats with the sandbox's CPU, memory and disk (the panel's usage popover).
-export const BRIDGE_VERSION = 3;
+// 4: takes a chat moved in from the user's computer (cloudUploadStart/Part, cloudMoveIn).
+export const BRIDGE_VERSION = 4;
 const PORT = Number(process.env.LIZARD_STUDIO_BRIDGE_PORT || 8789);
 const HOST_DIR = process.env.LIZARD_STUDIO_HOST_DIR || dirname(fileURLToPath(import.meta.url));
 const STUDIO_DIR = process.env.LIZARD_STUDIO_CLOUD_DIR || (existsSync("/workspace") ? "/workspace/.studio" : join(homedir(), ".lizard-studio-cloud"));
@@ -357,7 +358,7 @@ function sendFile(p, msg) {
 
 // ---- folders in /workspace (the cloud's folder picker) --------------------------------
 
-const WORKSPACE = existsSync("/workspace") ? "/workspace" : homedir();
+const WORKSPACE = process.env.LIZARD_STUDIO_WORKSPACE || (existsSync("/workspace") ? "/workspace" : homedir());
 function listDirs() {
   try {
     return readdirSync(WORKSPACE, { withFileTypes: true })
@@ -389,6 +390,173 @@ function cloneRepo(url, done) {
     clearTimeout(timer);
     done(code === 0 ? { ok: true, path } : { ok: false, error: err.trim().split("\n").slice(-2).join(" ") || `git exited with code ${code}` });
   });
+}
+
+// ---- a chat moved in from the user's computer -------------------------------------------
+//
+// The helper on the user's computer packs a chat's folder and saved session into one .tar.gz
+// (claude-host.mjs, exportChat); the panel sends it here in chunks (cloudUploadStart, then
+// cloudUploadPart). cloudMoveIn unpacks it: the folder becomes /workspace/<name> (<name>-2, …
+// when the name is taken), and the session goes where the agent looks for it, its working
+// folder rewritten to the new place, so the chat resumes here.
+
+const INCOMING = join(STUDIO_DIR, "incoming");
+const UPLOAD_KEEP_MS = HOUR;
+const uploads = new Map(); // uploadId -> { path, fd, size, received, timer }
+rmSync(INCOMING, { recursive: true, force: true }); // uploads cut off by a restart
+mkdirSync(INCOMING, { recursive: true, mode: 0o700 });
+
+function uploadStart(msg) {
+  const size = Number(msg.size), bytes = Number(msg.bytes) || 0;
+  if (!Number.isSafeInteger(size) || size <= 0 || size > FILE_MAX) return { ok: false, error: "Bad upload size." };
+  try {
+    const s = statfsSync(WORKSPACE);
+    // Room for the archive, what it unpacks to and some to spare.
+    if (s.bavail * s.bsize < size + bytes + 256 * 1024 * 1024) return { ok: false, error: "The cloud's disk is too full for this folder." };
+  } catch {}
+  const uploadId = createHash("sha256").update(String(Math.random()) + Date.now()).digest("hex").slice(0, 16);
+  const path = join(INCOMING, uploadId + ".tar.gz");
+  try {
+    const fd = openSync(path, "w", 0o600);
+    const timer = setTimeout(() => uploadDrop(uploadId), UPLOAD_KEEP_MS);
+    timer.unref();
+    uploads.set(uploadId, { path, fd, size, received: 0, timer });
+    return { ok: true, uploadId };
+  } catch (e) { return { ok: false, error: e.message }; }
+}
+function uploadPart(msg) {
+  const u = uploads.get(String(msg.uploadId || ""));
+  if (!u || u.fd == null) return { ok: false, error: "No such upload in the cloud." };
+  const offset = Number(msg.offset);
+  const data = Buffer.from(String(msg.data || ""), "base64");
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset + data.length > u.size) return { ok: false, error: "The upload went past its size." };
+  try { writeSync(u.fd, data, 0, data.length, offset); }
+  catch (e) { return { ok: false, error: e.message }; }
+  u.received += data.length;
+  return { ok: true, offset };
+}
+function uploadDrop(uploadId) {
+  const u = uploads.get(uploadId);
+  if (!u) return;
+  uploads.delete(uploadId);
+  clearTimeout(u.timer);
+  if (u.fd != null) try { closeSync(u.fd); } catch {}
+  rmSync(u.path, { force: true });
+  rmSync(u.path + ".d", { recursive: true, force: true });
+}
+
+// A folder's or file's new home; a rename where it can, a copy across disks.
+function moveTo(from, to) {
+  mkdirSync(dirname(to), { recursive: true });
+  try { renameSync(from, to); }
+  catch (e) {
+    if (e.code !== "EXDEV") throw e;
+    cpSync(from, to, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true });
+    rmSync(from, { recursive: true, force: true });
+  }
+}
+
+// The session's `cwd` fields name the folder on the user's computer (or one under it, after a
+// `cd`): point them at the new place. Lines stay one for one, so history cursors still hold.
+function rewriteCwd(text, roots, dest) {
+  const sorted = [...roots].sort((a, b) => b.length - a.length);
+  const to = (v) => {
+    for (const r of sorted) {
+      if (v === r) return dest;
+      if (v.startsWith(r + "/") || v.startsWith(r + "\\")) return dest + "/" + v.slice(r.length + 1).replace(/\\/g, "/");
+    }
+    return v;
+  };
+  return text.split("\n").map((line) => {
+    if (!line.includes('"cwd"')) return line;
+    let o;
+    try { o = JSON.parse(line); } catch { return line; }
+    let changed = false;
+    const walk = (v) => {
+      if (!v || typeof v !== "object") return;
+      for (const k of Object.keys(v)) {
+        if (k === "cwd" && typeof v[k] === "string") {
+          const next = to(v[k]);
+          if (next !== v[k]) { v[k] = next; changed = true; }
+        } else walk(v[k]);
+      }
+    };
+    walk(o);
+    return changed ? JSON.stringify(o) : line;
+  }).join("\n");
+}
+function rewriteTree(path, roots, dest) {
+  const st = statSync(path);
+  if (st.isDirectory()) { for (const n of readdirSync(path)) rewriteTree(join(path, n), roots, dest); return; }
+  if (path.endsWith(".jsonl")) writeFileSync(path, rewriteCwd(readFileSync(path, "utf8"), roots, dest), { mode: st.mode & 0o777 });
+}
+
+function moveIn(msg, done) {
+  const uploadId = String(msg.uploadId || "");
+  const u = uploads.get(uploadId);
+  if (!u || u.fd == null) { done({ ok: false, error: "No such upload in the cloud." }); return; }
+  if (u.received < u.size) { done({ ok: false, error: "The upload isn't complete." }); return; }
+  closeSync(u.fd);
+  u.fd = null;
+  const staging = u.path + ".d";
+  mkdirSync(staging, { recursive: true, mode: 0o700 });
+  const child = spawn("tar", ["-xzf", u.path, "-C", staging, "--no-same-owner"], { stdio: ["ignore", "ignore", "pipe"] });
+  let err = "";
+  child.stderr.on("data", (d) => { err = (err + d).slice(-2000); });
+  child.on("error", (e) => { uploadDrop(uploadId); done({ ok: false, error: e.message }); });
+  child.on("exit", (code) => {
+    let result;
+    try {
+      if (code !== 0) throw new Error(err.trim().split("\n").slice(-2).join(" ") || `tar exited with code ${code}`);
+      result = placeMove(staging);
+    } catch (e) {
+      log("move in failed:", e.message);
+      result = { ok: false, error: e.message };
+    }
+    uploadDrop(uploadId);
+    done(result);
+  });
+}
+
+function placeMove(staging) {
+  const m = readJson(join(staging, "studio-move.json"), null);
+  if (!m || m.v !== 1) throw new Error("This upload isn't a moved chat.");
+  const rel = String(m.cwdRel || "");
+  const sessionId = String(m.sessionId || "");
+  if (rel.split("/").some((p) => p === ".." || p === ".")) throw new Error("Bad folder in the moved chat.");
+  if (!/^[A-Za-z0-9-]{8,80}$/.test(sessionId)) throw new Error("Bad session in the moved chat.");
+  const roots = (Array.isArray(m.roots) ? m.roots : []).filter((r) => typeof r === "string" && r.length > 1);
+  const name = String(m.name || "").replace(/[^A-Za-z0-9._-]/g, "-").replace(/^[.-]+/, "").slice(0, 80) || "project";
+  let dest = join(WORKSPACE, name);
+  for (let i = 2; existsSync(dest); i++) dest = join(WORKSPACE, `${name}-${i}`);
+  const cwd = rel ? join(dest, rel) : dest;
+  const session = join(staging, "session");
+  if (m.session?.kind === "codex") {
+    const path = String(m.session.path || "");
+    if (!/^\d{4}\/\d{2}\/\d{2}\/rollout-[\w.-]+\.jsonl$/.test(path) || !path.endsWith(`-${sessionId}.jsonl`)) throw new Error("Bad Codex session in the moved chat.");
+    const file = join(process.env.CODEX_HOME || join(homedir(), ".codex"), "sessions", path);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, rewriteCwd(readFileSync(join(session, path), "utf8"), roots, dest), { mode: 0o600 });
+  } else {
+    // Claude Code looks for <id>.jsonl in the folder named after the working directory.
+    const dir = join(homedir(), ".claude", "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"));
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, sessionId + ".jsonl"), rewriteCwd(readFileSync(join(session, sessionId + ".jsonl"), "utf8"), roots, dest), { mode: 0o600 });
+    const extra = join(session, sessionId);
+    if (existsSync(extra)) {
+      rmSync(join(dir, sessionId), { recursive: true, force: true });
+      moveTo(extra, join(dir, sessionId));
+      rewriteTree(join(dir, sessionId), roots, dest);
+    }
+    // The folder's auto memory comes along, unless the cloud already keeps one for it.
+    if (existsSync(join(session, "memory")) && !existsSync(join(dir, "memory"))) moveTo(join(session, "memory"), join(dir, "memory"));
+  }
+  // The folder last: a session that can't be placed leaves no half-moved folder behind.
+  const project = join(staging, "project");
+  if (existsSync(project)) moveTo(project, dest);
+  mkdirSync(cwd, { recursive: true });
+  log("moved in:", dest, "session", sessionId);
+  return { ok: true, path: dest, cwd };
 }
 
 // ---- the sandbox's load (the panel's usage popover) -----------------------------------
@@ -565,6 +733,19 @@ function openPeer(ws) {
         return;
       case "cloudClone":
         cloneRepo(msg.url, (result) => p.send(JSON.stringify({ type: "cloudDone", reqId: msg.reqId, ...result })));
+        return;
+      case "cloudUploadStart":
+        p.send(JSON.stringify({ type: "cloudDone", reqId: msg.reqId, ...uploadStart(msg) }));
+        return;
+      case "cloudUploadPart":
+        p.send(JSON.stringify({ type: "cloudDone", reqId: msg.reqId, ...uploadPart(msg) }));
+        return;
+      case "cloudUploadCancel":
+        uploadDrop(String(msg.uploadId || ""));
+        return;
+      case "cloudMoveIn":
+        // Unpacking a big folder takes a while: answer whichever connection holds the bridge then.
+        moveIn(msg, (result) => { const to = p.open ? p : peer; to?.send(JSON.stringify({ type: "cloudDone", reqId: msg.reqId, ...result })); });
         return;
       case "cloudStats":
         sandboxLoad().then(

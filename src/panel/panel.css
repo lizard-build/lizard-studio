@@ -1826,6 +1826,31 @@ body.chat-menu-resizing .chat-shell { pointer-events: none; }
 .chat-menu-item.dot-wait .chat-menu-dot.cloud,
 .chat-menu-item.dot-run .chat-menu-dot.cloud,
 .chat-menu-item.dot-unseen .chat-menu-dot.cloud { -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Cpath d='M160,40A88.09,88.09,0,0,0,81.29,88.67,64,64,0,1,0,72,216h88a88,88,0,0,0,0-176Z'/%3E%3C/svg%3E"); mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Cpath d='M160,40A88.09,88.09,0,0,0,81.29,88.67,64,64,0,1,0,72,216h88a88,88,0,0,0,0-176Z'/%3E%3C/svg%3E"); }
+/* On a chat that runs on this computer the dot is a button: it opens where the chat runs, with
+   a move to the cloud. Its hit box is the bookmark's 18px, drawn around the dot, so nothing
+   in the row moves. */
+button.chat-menu-dot {
+  position: relative;
+  padding: 0;
+  border: none;
+  appearance: none;
+  cursor: pointer;
+}
+button.chat-menu-dot::after {
+  content: "";
+  position: absolute;
+  inset: -5px;
+  border-radius: 5px;
+  transition: background 0.12s;
+}
+button.chat-menu-dot:hover::after,
+button.chat-menu-dot[aria-expanded="true"]::after { background: rgba(255, 255, 255, 0.08); }
+button.chat-menu-dot:focus-visible { outline: 1px solid var(--control-primary); outline-offset: 4px; }
+/* Moving to the cloud: the dot pulses until the chat lands there. */
+.chat-menu-item .chat-menu-dot.moving { background: var(--text-secondary); box-shadow: none; animation: pulse 1.6s ease-in-out infinite; }
+.chat-place-menu { width: 230px; }
+.chat-place-menu button.branch-item:disabled { cursor: default; opacity: 0.6; }
+.chat-place-note { font-size: 11px; line-height: 15px; color: var(--text-tertiary); padding: 6px 8px 4px; }
 /* The bookmark right after the dot: until a color is picked, an outline in
    the hollow dot's own grey. The negative margins keep the icon, not its 18px
    hit box, spaced off its neighbours. */
