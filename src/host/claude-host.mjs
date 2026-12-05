@@ -243,7 +243,7 @@ function lineJsonReader(onMsg, maxBuf = 32 * 1024 * 1024) {
 // v42: browser reads are scoped to the chat's attached tab (other tabs and the
 //      tab list ask first), the lizard skill is bundled instead of fetched from
 //      GitHub, and launchable files are revealed rather than opened.
-const HOST_VERSION = 42;
+const HOST_VERSION = 43;
 
 log("=== host starting ===", "node", process.version, "argv", JSON.stringify(process.argv.slice(2)));
 
