@@ -255,7 +255,9 @@ function lineJsonReader(onMsg, maxBuf = 32 * 1024 * 1024) {
 //      chat to the cloud.
 // v45: the move takes folders up to 5 GB, reports how much it packed, and stops
 //      when the panel cancels it.
-const HOST_VERSION = 45;
+// v46: a pasted code the CLI can't read ends the sign-in with a reason instead of
+//      leaving the card on "Signing in…".
+const HOST_VERSION = 46;
 
 log("=== host starting ===", "node", process.version, "argv", JSON.stringify(process.argv.slice(2)));
 
@@ -2254,6 +2256,7 @@ function authLogin(id) {
   authProc = proc;
   let buf = "";
   let urlSent = false;
+  let rejected = "";
   const scan = (chunk) => {
     buf += chunk.toString("utf8");
     if (!urlSent) {
@@ -2263,13 +2266,20 @@ function authLogin(id) {
         send({ type: "authUrl", id, url: m[1] });
       }
     }
+    // A code the CLI can't read (no "#state" part, or a token pasted by mistake) gets
+    // "Invalid code" and a silent wait for another line, so the panel would sit on
+    // "Signing in…" for good. End the sign-in and say why.
+    if (!rejected && /Invalid code/i.test(buf)) {
+      rejected = "Invalid code: paste the code the sign-in page shows after you click Authorize, not a token or API key";
+      try { proc.kill("SIGKILL"); } catch {}
+    }
   };
   proc.stdout.on("data", scan);
   proc.stderr.on("data", scan);
   proc.on("exit", (code) => {
     if (authProc === proc) { authProc = null; authProcId = null; }
     const ok = code === 0;
-    send({ type: "authDone", id, ok, message: ok ? "" : buf.trim().slice(-300) || `login exited with code ${code}` });
+    send({ type: "authDone", id, ok, message: ok ? "" : rejected || buf.trim().slice(-300) || `login exited with code ${code}` });
   });
   proc.on("error", (err) => {
     if (authProc === proc) { authProc = null; authProcId = null; }
