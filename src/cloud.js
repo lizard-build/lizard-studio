@@ -458,6 +458,10 @@
     if (!exposed || !state.host?.hostname) await exposeBridge(sb.id);
     else if (sb.accessToken && state.host.token !== sb.accessToken) await saveState({ host: { ...state.host, token: sb.accessToken } });
     step(steps, "Studio host", state.hostVersion || "", "done");
+    // The agent logins connected on the project's Agents page sign in the sandbox's agents
+    // (POST /api/studio/agent-env; the host reads the file at each start). Every connect
+    // refreshes it, so a login connected or removed there counts from the next one.
+    api("POST", "/api/studio/agent-env", { sandboxId: sb.id }, { timeoutMs: 30000 }).catch(() => {});
     await saveState({ error: undefined });
     return bridgeURL();
   }

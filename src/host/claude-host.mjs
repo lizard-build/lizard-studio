@@ -1241,8 +1241,23 @@ class DetachedClaude extends EventEmitter {
 
 // Every claude the host runs goes through here, so the Gatekeeper story is
 // handled in one place for sessions, the command harvest and auth alike.
+// In Lizard Studio's cloud sandbox, the logins connected on the Lizard project's Agents page
+// (POST /api/studio/agent-env writes them to ~/.lizard-studio/agent-env.json) sign in every
+// claude started here. Read at each start, so a login connected later takes effect on the next
+// session with no host restart. Only in the cloud: on a user's own computer nothing writes it.
+function withAgentEnv(env) {
+  if (process.env.LIZARD_STUDIO_CLOUD !== "1") return env;
+  try {
+    const extra = JSON.parse(readFileSync(join(homedir(), ".lizard-studio", "agent-env.json"), "utf8"));
+    if (!extra || typeof extra !== "object") return env;
+    const out = { ...env };
+    for (const [k, v] of Object.entries(extra)) if (/^[A-Z_][A-Z0-9_]*$/.test(k) && typeof v === "string") out[k] = v;
+    return out;
+  } catch (_) { return env; }
+}
 function spawnClaude(args, opts) {
   const argv = [...CLAUDE_SPEC.prefix, ...args];
+  opts = { ...opts, env: withAgentEnv(opts.env || CHILD_ENV) };
   if (DETACH && spawnPort && existsSync(SHIM_PATH)) {
     return new DetachedClaude(CLAUDE_SPEC.cmd, argv, opts);
   }
