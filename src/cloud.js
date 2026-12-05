@@ -502,7 +502,16 @@
     ports.add(port);
     const open = (url) => new Promise((resolve, reject) => {
       const socket = new WebSocket(url);
-      let opened = false;
+      let opened = false, pongs = false, lastPong = 0;
+      // A connection that went quiet for good: close it without waiting for a close handshake
+      // that may never come, and reconnect as after any drop.
+      const lost = (reason) => {
+        if (closed) return;
+        try { socket.close(4000, "no answer"); } catch (_) {}
+        saveState({ lastSeenAt: Date.now() });
+        setStatus({ phase: "reconnecting" });
+        fail(reason);
+      };
       socket.onopen = () => {
         opened = true;
         if (closed) { socket.close(1000); return; }
@@ -510,8 +519,15 @@
         for (const msg of queue.splice(0)) socket.send(JSON.stringify(msg));
         socket.send(JSON.stringify({ type: "cloudHello" }));
         socket.send(JSON.stringify({ type: "cloudConfig", idleMinutes: idleMinutes() }));
-        // WebSocket traffic keeps an MV3 worker alive (Chrome 116+).
-        ping = setInterval(() => { try { socket.send('{"type":"cloudPing"}'); } catch (_) {} }, PING_MS);
+        // WebSocket traffic keeps an MV3 worker alive (Chrome 116+). A bridge that answers pings
+        // (v2+) and stops answering is gone (the sandbox was deleted or crashed and its proxy kept
+        // the socket open): drop the connection, so the cloud reconnects and, the sandbox being
+        // gone, starts a new one on the same volume. Older bridges never answer: not checked.
+        lastPong = Date.now();
+        ping = setInterval(() => {
+          if (pongs && Date.now() - lastPong > PING_MS * 2 + 5000) { lost("The cloud stopped answering."); return; }
+          try { socket.send('{"type":"cloudPing"}'); } catch (_) {}
+        }, PING_MS);
         transientFails = 0;
         setStatus({ phase: "connected", size: state.size, sandboxId: state.sandboxId });
         resolve();
@@ -519,6 +535,9 @@
       socket.onmessage = (ev) => {
         let msg = null;
         try { msg = JSON.parse(ev.data); } catch (_) { return; }
+        lastPong = Date.now();
+        if (msg.type === "cloudPong") return;
+        if (msg.type === "cloudHello" && Number(msg.bridgeVersion) >= 2) pongs = true;
         for (const fn of listeners.message) { try { fn(msg); } catch (e) { console.error("[Studio cloud]", e); } }
       };
       socket.onerror = () => {};

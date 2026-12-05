@@ -30,7 +30,9 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import net from "node:net";
 
-export const BRIDGE_VERSION = 1;
+// 2: answers cloudPing with cloudPong, so the extension can tell a dead connection (a deleted
+// or crashed sandbox whose proxy never closed the socket) from a quiet one.
+export const BRIDGE_VERSION = 2;
 const PORT = Number(process.env.LIZARD_STUDIO_BRIDGE_PORT || 8789);
 const HOST_DIR = process.env.LIZARD_STUDIO_HOST_DIR || dirname(fileURLToPath(import.meta.url));
 const STUDIO_DIR = process.env.LIZARD_STUDIO_CLOUD_DIR || (existsSync("/workspace") ? "/workspace/.studio" : join(homedir(), ".lizard-studio-cloud"));
@@ -491,7 +493,7 @@ function openPeer(ws) {
     try { msg = JSON.parse(text); } catch { return; }
     if (!msg || typeof msg !== "object") return;
     switch (msg.type) {
-      case "cloudPing": return;
+      case "cloudPing": p.send(JSON.stringify({ type: "cloudPong", at: Date.now() })); return;
       case "cloudHello":
         p.send(JSON.stringify({ type: "cloudHello", bridgeVersion: BRIDGE_VERSION, sandboxId: config().sandboxId,
           idleMinutes: config().idleMinutes, chats: chatsView(), now: Date.now() }));
