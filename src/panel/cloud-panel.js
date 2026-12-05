@@ -15,6 +15,14 @@
   const CLOUD_SVG = (s = 14) => `<svg viewBox="0 0 256 256" fill="currentColor" width="${s}" height="${s}" aria-hidden="true"><path d="M160,40A88.09,88.09,0,0,0,81.29,88.67,64,64,0,1,0,72,216h88a88,88,0,0,0,0-176Zm0,160H72a48,48,0,0,1,0-96c1.1,0,2.2,0,3.29.11A88,88,0,0,0,72,128a8,8,0,0,0,16,0,72,72,0,1,1,72,72Z"/></svg>`;
   const SIZE_ORDER = ["small", "medium", "large", "big"];
   const TRIAL_SIZES = new Set(["small"]);
+  // Why the account's plan does not allow a size (cloud.js reads it from Lizard), or "" when it
+  // does. Before the plan is known, the trial keeps its old rule: Small only.
+  const blockedWhy = (id) => {
+    const blocked = state.plan?.blocked;
+    if (blocked) return blocked[id] || "";
+    return state.trial && !TRIAL_SIZES.has(id) ? "Needs Lizard Pro" : "";
+  };
+  const planLabel = () => state.plan?.label || (state.trial ? "Pro trial" : "");
 
   let state = {};
   let signedIn = false;
@@ -98,19 +106,21 @@
   }
 
   // ---- size picker ---------------------------------------------------------------------
-  function sizePicker(selected, onPick, { trial = false } = {}) {
+  function sizePicker(selected, onPick) {
     const list = h("div", "cloud-sizes");
     for (const id of SIZE_ORDER) {
-      const locked = trial && !TRIAL_SIZES.has(id);
+      const why = blockedWhy(id);
+      const locked = !!why;
       const row = h("button", "cloud-size" + (id === selected ? " selected" : "") + (locked ? " locked" : ""));
       row.type = "button";
       row.disabled = locked;
+      if (locked) row.title = why;
       row.appendChild(h("span", "cloud-radio"));
       const main = h("span", "cloud-size-main");
       const name = h("span", "cloud-size-name", sizeInfo(id).label || id);
-      if (locked) name.appendChild(h("span", "cloud-badge warn", "Pro"));
-      else if (id === (state.defaultSize || "big") && !trial) name.appendChild(h("span", "cloud-badge", "Default"));
-      main.append(name, h("span", "cloud-size-spec", sizeSpec(id)));
+      if (locked) name.appendChild(h("span", "cloud-badge warn", "Not on your plan"));
+      else if (id === (state.defaultSize || "big")) name.appendChild(h("span", "cloud-badge", "Default"));
+      main.append(name, h("span", "cloud-size-spec", locked ? `${sizeSpec(id)} · ${why}` : sizeSpec(id)));
       row.append(main, h("span", "cloud-size-price", price(id)));
       row.addEventListener("click", () => onPick(id));
       list.appendChild(row);
@@ -149,11 +159,15 @@
     }
     if (!state.size || phase === "chooseSize") {
       const trial = !!state.trial;
-      if (!pickedSize) pickedSize = trial ? "small" : state.defaultSize || "big";
+      if (!pickedSize || blockedWhy(pickedSize)) pickedSize = state.size && !blockedWhy(state.size) && !status.message ? state.size : state.defaultSize || "big";
+      if (blockedWhy(pickedSize)) pickedSize = SIZE_ORDER.find((id) => !blockedWhy(id)) || "small";
+      const plan = planLabel();
       content.appendChild(card("Pick a sandbox size", trial
         ? "Your trial runs Small. Medium, Large and Big come with Lizard Pro."
-        : "All your cloud chats share one sandbox. You pay only while it runs."));
-      content.appendChild(sizePicker(pickedSize, (id) => { pickedSize = id; renderOnboarding(); }, { trial }));
+        : plan === "Enterprise" ? "Your plan is Enterprise: every size is open. All your cloud chats share one sandbox."
+        : `${plan ? `Your plan is ${plan}. ` : ""}All your cloud chats share one sandbox. You pay only while it runs.`));
+      if (status.message && !lastError) content.appendChild(h("div", "cloud-note err", status.message));
+      content.appendChild(sizePicker(pickedSize, (id) => { pickedSize = id; renderOnboarding(); }));
       content.appendChild(h("div", "cloud-hint", trial
         ? "On the trial a sandbox lives up to 1 hour. Studio then starts a new one on the same disk, so your files stay."
         : "Change it any time in Settings → Cloud."));
@@ -295,6 +309,7 @@
     link.href = dashboardURL(); link.target = "_blank"; link.rel = "noopener noreferrer";
     link.insertAdjacentHTML("beforeend", " " + I("window-open", 12));
     kv(acct, "Workspace", link);
+    if (planLabel()) kv(acct, "Plan", planLabel());
 
     const sb = section("Sandbox");
     const phase = status.phase;
@@ -307,7 +322,8 @@
     for (const id of SIZE_ORDER) {
       const o = h("option", null, `${sizeInfo(id).label} · ${sizeSpec(id)} · ${price(id)}`);
       o.value = id;
-      if (state.trial && !TRIAL_SIZES.has(id)) { o.disabled = true; o.textContent += " · Pro"; }
+      const why = blockedWhy(id);
+      if (why) { o.disabled = true; o.textContent += " · not on your plan"; o.title = why; }
       if (id === (state.size || state.defaultSize || "big")) o.selected = true;
       sizeSel.appendChild(o);
     }

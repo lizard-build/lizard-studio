@@ -226,14 +226,51 @@
       } catch (e) {
         // A volume stays attached a few minutes after its sandbox is gone; the platform frees it.
         if (e.code === "volume_attached" && Date.now() < until) { await sleep(15000); continue; }
-        if (e.code === "TRIAL_SANDBOX_SIZE" || e.code === "SANDBOX_SIZE_NOT_ALLOWED" || e.code === "TRIAL_ON_TIMEOUT_PAUSE") {
+        if (e.code === "TRIAL_SANDBOX_SIZE" || e.code === "TRIAL_ON_TIMEOUT_PAUSE") {
+          readPlan().catch(() => {});
           throw new CloudError("This size needs Lizard Pro. Pick Small, or start Pro on lizard.build.", "NEEDS_PRO", e.status);
+        }
+        if (e.code === "SANDBOX_SIZE_NOT_ALLOWED") {
+          readPlan().catch(() => {});
+          throw new CloudError(`${SIZES[size].label} can't start: ${e.message.replace(/\.$/, "")}. Pick another size.`, "SIZE_NOT_ALLOWED", e.status);
         }
         throw e;
       }
     }
   }
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  // What the account's plan lets a Studio sandbox be, from GET /api/sandboxes/limits (the same
+  // rules the platform's create applies): Enterprise has no tier limits, the trial runs only the
+  // sizes in sizeLimits, other tiers cap one sandbox at maxSandboxCpus and all of them at vcpu.
+  const TIER_LABELS = { trial: "Pro trial", pro: "Pro", pro_99: "Pro 5x", pro_499: "Pro 20x", topup: "Pay as you go", scale: "Pay as you go", enterprise: "Enterprise" };
+  function planFromLimits(view) {
+    const tier = String(view?.tier || "");
+    const limits = view?.limits || null;
+    const blocked = {};
+    if (tier !== "enterprise") {
+      for (const [id, z] of Object.entries(SIZES)) {
+        if (view?.sizeLimits && !(id in view.sizeLimits)) blocked[id] = "Not on the trial";
+        else if (limits?.maxSandboxCpus != null && z.cpus > limits.maxSandboxCpus) blocked[id] = `Over ${limits.maxSandboxCpus} vCPU per sandbox`;
+        else if (limits?.vcpu != null && z.cpus > limits.vcpu) blocked[id] = `Over ${limits.vcpu} vCPU in all`;
+      }
+    }
+    return { tier, label: TIER_LABELS[tier] || "", blocked, at: Date.now() };
+  }
+  async function readPlan() {
+    const plan = planFromLimits(await api("GET", "/api/sandboxes/limits"));
+    await saveState({ plan, trial: plan.tier === "trial" });
+    return plan;
+  }
+  // The largest size the plan allows, for the picker's first choice.
+  function bestSize(plan) {
+    const ok = Object.keys(SIZES).filter((id) => !plan?.blocked?.[id]);
+    return ok.includes(DEFAULT_SIZE) ? DEFAULT_SIZE : ok[ok.length - 1] || "small";
+  }
+  // Errors the user has to act on (pick another size): a reconnect must not retry them, or each
+  // panel reconnect starts another create that is refused again.
+  const NEEDS_USER = new Set(["NEEDS_PRO", "SIZE_NOT_ALLOWED"]);
+
   async function waitRunning(id) {
     const until = Date.now() + 4 * 60 * 1000;
     for (;;) {
@@ -293,6 +330,10 @@
     await ready;
     if (!auth?.accessToken) { setStatus({ phase: "signedOut" }); throw new CloudError("Sign in with Lizard to use the cloud.", "SIGNED_OUT"); }
     if (!state.size) { setStatus({ phase: "chooseSize", trial: state.trial }); throw new CloudError("Pick a sandbox size.", "CHOOSE_SIZE"); }
+    if (NEEDS_USER.has(state.error?.code)) {
+      setStatus({ phase: "chooseSize", trial: state.trial, message: state.error.message });
+      throw new CloudError(state.error.message, "CHOOSE_SIZE");
+    }
     const steps = [
       { name: "Workspace and project", value: NAME, state: "wait" },
       { name: "Persistent volume", value: `${VOLUME_GB} GB`, state: "wait" },
@@ -436,7 +477,7 @@
         }
       } catch (e) {
         if (!["SIGNED_OUT", "CHOOSE_SIZE", "TAKEN_OVER"].includes(e.code)) {
-          setStatus({ phase: "error", code: e.code || "", message: e.message || String(e) });
+          setStatus({ phase: NEEDS_USER.has(e.code) ? "chooseSize" : "error", code: e.code || "", message: e.message || String(e) });
           saveState({ error: { message: e.message || String(e), code: e.code || "", at: Date.now() } });
         }
         fail(e.message || String(e));
@@ -475,10 +516,10 @@
 
   function publicState() {
     const { mode, user, workspaceId, workspaceSlug, projectId, projectSlug, sandboxId, size, idleMinutes: idle, browserAccess,
-      volumeGb, hostVersion, takenOver, error, trial } = state;
+      volumeGb, hostVersion, takenOver, error, trial, plan } = state;
     return { mode: mode || "local", signedIn: !!auth?.accessToken, user, workspaceId, workspaceSlug, projectId, projectSlug, sandboxId,
       size, idleMinutes: idle ?? 30, browserAccess: browserAccess !== false, volumeGb: volumeGb || VOLUME_GB, hostVersion,
-      takenOver: !!takenOver, error, trial: !!trial, sizes: SIZES, defaultSize: DEFAULT_SIZE, region: REGION, status };
+      takenOver: !!takenOver, error, trial: !!trial, plan: plan || null, sizes: SIZES, defaultSize: bestSize(plan), region: REGION, status };
   }
   async function deleteEverything() {
     const errors = [];
@@ -503,23 +544,24 @@
     try {
       switch (msg.action) {
         case "state":
+          // The plan can change (a payment, Enterprise): read it again when it is old.
+          if (auth?.accessToken && !(state.plan?.at > Date.now() - 5 * 60 * 1000)) { try { await readPlan(); } catch (_) {} }
           return { ok: true, state: publicState() };
         case "signIn":
           await signIn();
-          try {
-            const limits = await api("GET", "/api/sandboxes/limits");
-            await saveState({ trial: limits?.tier === "trial" });
-          } catch (_) {}
+          try { await readPlan(); } catch (_) {}
           return { ok: true, state: publicState(), reset: true };
         case "chooseSize": {
           if (!SIZES[msg.size]) throw new CloudError("Unknown size", "BAD_SIZE");
+          if (state.plan?.blocked?.[msg.size]) throw new CloudError(`${SIZES[msg.size].label} is not on your plan: ${state.plan.blocked[msg.size]}.`, "SIZE_NOT_ALLOWED");
           await saveState({ size: msg.size, error: undefined });
           return { ok: true, state: publicState(), reset: true };
         }
         case "resize": {
           if (!SIZES[msg.size]) throw new CloudError("Unknown size", "BAD_SIZE");
+          if (state.plan?.blocked?.[msg.size]) throw new CloudError(`${SIZES[msg.size].label} is not on your plan: ${state.plan.blocked[msg.size]}.`, "SIZE_NOT_ALLOWED");
           if (state.sandboxId) await api("POST", `/api/sandboxes/${state.sandboxId}/resize`, { size: msg.size }, { timeoutMs: 180000 });
-          await saveState({ size: msg.size });
+          await saveState({ size: msg.size, error: undefined });
           return { ok: true, state: publicState(), reset: !!state.sandboxId };
         }
         case "idle":
@@ -575,6 +617,6 @@
   globalThis.StudioCloud = {
     ready, isCloud, storeKey, browserAllowed, connectHost, handle, finishedWhileAway, seen, SIZES,
     // For tests in Node and the e2e harness.
-    _test: { ensure, api, saveState, saveAuth, get state() { return state; } },
+    _test: { ensure, api, saveState, saveAuth, planFromLimits, bestSize, get state() { return state; } },
   };
 })();

@@ -6190,6 +6190,8 @@
     );
   }
   function hostUpdateManual() {
+    // Cloud mode runs no helper on this computer: the install command would not help.
+    if (globalThis.StudioCloudPanel?.isCloud()) return;
     const pod = hostActivity();
     if (!pod) return;
     let revert = 0;
@@ -6563,6 +6565,12 @@
           }
           hostUpdatePending = false;
           hostUpdateVersion = "";
+        } else if (globalThis.StudioCloudPanel?.isCloud()) {
+          // The cloud's host is unpacked from npm by every setup (cloud.js runSetup), so this
+          // computer's install command does nothing for it; a setup run brings the newest one.
+          hostUpdatePending = false;
+          showOnboarding();
+          break;
         } else {
           hostUpdatePending = true;
           hostUpdateStarted();
