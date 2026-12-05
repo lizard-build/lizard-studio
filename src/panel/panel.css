@@ -1815,6 +1815,17 @@ body.chat-menu-resizing .chat-shell { pointer-events: none; }
 .chat-menu-item.dot-wait .chat-menu-dot { background: var(--other-blue); box-shadow: none; animation: pulse 1.6s ease-in-out infinite; }
 .chat-menu-item.dot-run .chat-menu-dot { background: var(--warn-soft); box-shadow: none; animation: pulse 1.6s ease-in-out infinite; }
 .chat-menu-item.dot-unseen .chat-menu-dot { background: var(--control-primary); box-shadow: none; }
+/* A cloud chat's dot is a cloud: an outline at rest, filled in the state's colour. It takes
+   the dot's 8px slot (negative margins), so titles keep one starting line. */
+.chat-menu-dot.cloud {
+  width: 13px; height: 13px; margin: 0 -2.5px; border-radius: 0; box-shadow: none;
+  background: var(--text-tertiary);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Cpath d='M160,40A88.09,88.09,0,0,0,81.29,88.67,64,64,0,1,0,72,216h88a88,88,0,0,0,0-176Zm0,160H72a48,48,0,0,1,0-96c1.1,0,2.2,0,3.29.11A88,88,0,0,0,72,128a8,8,0,0,0,16,0,72,72,0,1,1,72,72Z'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Cpath d='M160,40A88.09,88.09,0,0,0,81.29,88.67,64,64,0,1,0,72,216h88a88,88,0,0,0,0-176Zm0,160H72a48,48,0,0,1,0-96c1.1,0,2.2,0,3.29.11A88,88,0,0,0,72,128a8,8,0,0,0,16,0,72,72,0,1,1,72,72Z'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+.chat-menu-item.dot-wait .chat-menu-dot.cloud,
+.chat-menu-item.dot-run .chat-menu-dot.cloud,
+.chat-menu-item.dot-unseen .chat-menu-dot.cloud { -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Cpath d='M160,40A88.09,88.09,0,0,0,81.29,88.67,64,64,0,1,0,72,216h88a88,88,0,0,0,0-176Z'/%3E%3C/svg%3E"); mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Cpath d='M160,40A88.09,88.09,0,0,0,81.29,88.67,64,64,0,1,0,72,216h88a88,88,0,0,0,0-176Z'/%3E%3C/svg%3E"); }
 /* The bookmark right after the dot: until a color is picked, an outline in
    the hollow dot's own grey. The negative margins keep the icon, not its 18px
    hit box, spaced off its neighbours. */
@@ -4917,7 +4928,6 @@ button.model-item:focus-visible, button.mode-item:focus-visible, button.branch-i
 .cloud-gate { position: absolute; inset: 0; z-index: 4; background: var(--bg-primary); display: flex; justify-content: center; padding: 0 22px; overflow-y: auto; }
 .cloud-gate.hidden { display: none; }
 .cloud-gate .cloud-ob { display: flex; flex-direction: column; align-items: center; justify-content: space-between; gap: 18px; width: 100%; max-width: 380px; min-height: 100%; padding: 32px 4px 20px; box-sizing: border-box; }
-.chat-menu-place { display: inline-flex; align-items: center; color: var(--text-tertiary); flex: 0 0 auto; }
 .place-btn.in-cloud .place-ic { color: var(--control-primary); }
 .place-menu { min-width: 190px; }
 .cloud-menu .branch-head svg { vertical-align: -1px; }

@@ -2269,7 +2269,8 @@
     // The dot leads the row, so the column of them reads down the list at a
     // glance. A chat with nothing to say still gets one, drawn hollow, so no
     // title starts a step to the left of its neighbours.
-    row.appendChild(el("span", "chat-menu-dot"));
+    // A cloud chat's dot is a cloud, coloured by the same states (running, waiting, unread).
+    row.appendChild(el("span", "chat-menu-dot" + ((chat || entry.item)?.where === "cloud" ? " cloud" : "")));
     // The bookmark follows the dot on every row: an empty outline until it gets
     // a color, so titles keep one starting line either way.
     const target = chat || entry.item;
@@ -2293,13 +2294,6 @@
     });
     row.appendChild(bookmark);
     row.appendChild(el("div", "chat-menu-row-title", entry.title));
-    // Chats in the cloud wear a small cloud; chats on this computer wear nothing.
-    if ((chat || entry.item)?.where === "cloud") {
-      const place = el("span", "chat-menu-place");
-      place.innerHTML = CLOUD_ICON;
-      place.title = "Runs in the cloud";
-      row.appendChild(place);
-    }
     row.appendChild(el("span", "chat-menu-time", entry.ts ? relTime(entry.ts) : ""));
 
     const rename = el("button", "chat-menu-rename");
