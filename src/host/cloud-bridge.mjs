@@ -34,7 +34,8 @@ import net from "node:net";
 // or crashed sandbox whose proxy never closed the socket) from a quiet one.
 // 3: answers cloudStats with the sandbox's CPU, memory and disk (the panel's usage popover).
 // 4: takes a chat moved in from the user's computer (cloudUploadStart/Part, cloudMoveIn).
-export const BRIDGE_VERSION = 4;
+// 5: takes moved chats up to 6 GB packed (5 GB of files, which footage hardly shrinks).
+export const BRIDGE_VERSION = 5;
 const PORT = Number(process.env.LIZARD_STUDIO_BRIDGE_PORT || 8789);
 const HOST_DIR = process.env.LIZARD_STUDIO_HOST_DIR || dirname(fileURLToPath(import.meta.url));
 const STUDIO_DIR = process.env.LIZARD_STUDIO_CLOUD_DIR || (existsSync("/workspace") ? "/workspace/.studio" : join(homedir(), ".lizard-studio-cloud"));
@@ -401,6 +402,8 @@ function cloneRepo(url, done) {
 // folder rewritten to the new place, so the chat resumes here.
 
 const INCOMING = join(STUDIO_DIR, "incoming");
+const UPLOAD_MAX = 6 * 1024 * 1024 * 1024;
+// An upload with no new part for this long was abandoned.
 const UPLOAD_KEEP_MS = HOUR;
 const uploads = new Map(); // uploadId -> { path, fd, size, received, timer }
 rmSync(INCOMING, { recursive: true, force: true }); // uploads cut off by a restart
@@ -408,7 +411,7 @@ mkdirSync(INCOMING, { recursive: true, mode: 0o700 });
 
 function uploadStart(msg) {
   const size = Number(msg.size), bytes = Number(msg.bytes) || 0;
-  if (!Number.isSafeInteger(size) || size <= 0 || size > FILE_MAX) return { ok: false, error: "Bad upload size." };
+  if (!Number.isSafeInteger(size) || size <= 0 || size > UPLOAD_MAX) return { ok: false, error: "The packed chat is over 6 GB, too big to move." };
   try {
     const s = statfsSync(WORKSPACE);
     // Room for the archive, what it unpacks to and some to spare.
@@ -431,8 +434,11 @@ function uploadPart(msg) {
   const data = Buffer.from(String(msg.data || ""), "base64");
   if (!Number.isSafeInteger(offset) || offset < 0 || offset + data.length > u.size) return { ok: false, error: "The upload went past its size." };
   try { writeSync(u.fd, data, 0, data.length, offset); }
-  catch (e) { return { ok: false, error: e.message }; }
+  catch (e) { return { ok: false, error: e.code === "ENOSPC" ? "The cloud's disk is full." : e.message }; }
   u.received += data.length;
+  clearTimeout(u.timer);
+  u.timer = setTimeout(() => uploadDrop(String(msg.uploadId)), UPLOAD_KEEP_MS);
+  u.timer.unref();
   return { ok: true, offset };
 }
 function uploadDrop(uploadId) {

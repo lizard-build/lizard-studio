@@ -53,7 +53,7 @@
 //   { type:"exportChat", requestId, agent, sessionId, cwd }        pack a chat's folder and session for a move
 //                                                                 to the cloud (→ chatExport)
 //   { type:"exportChatRead", requestId, offset }                   one chunk of the packed chat (→ chatExportChunk)
-//   { type:"exportChatDone", requestId }                           drop the packed chat
+//   { type:"exportChatDone", requestId }                           drop the packed chat (or stop packing it)
 //   { type:"configRead",  id, key, scope, cwd }                    read a settings file (→ configRead reply).
 //                                                                 key: "claudemd" | "hooks" | "mcp" | "plugins";
 //                                                                 scope: "project" | "user"
@@ -83,8 +83,9 @@
 //   { type:"folder",  id, path }                               null path == cancelled
 //   { type:"fileStashed", id, reqId, ok, name, path?, error? } reply to stashFile
 //   { type:"openPath", id, path, ok, error? }                  reply to openPath
-//   { type:"chatExport", requestId, done?, ok?, size?, files?,   exportChat's progress (files, bytes) and,
-//     bytes?, name?, error? }                                   with done, its result
+//   { type:"chatExport", requestId, phase?, done?, ok?, size?,   exportChat's progress (phase "count" or
+//     files?, bytes?, total?, name?, error? }                   "pack", files, bytes, total) and, with
+//                                                              done, its result
 //   { type:"chatExportChunk", requestId, offset, data, n, done } base64 bytes of the packed chat
 //   { type:"gitBranches", id, cwd, isRepo, current, branches, checkedOut? }
 //   { type:"gitDiff", id, cwd, isRepo, files, insertions, deletions }
@@ -2640,39 +2641,44 @@ function synthesizeAddedFileDiff(dir, path) {
 // What goes: in a git repository, the files git tracks or would track (so
 // .gitignore leaves node_modules and builds behind), the .git folder (branches,
 // history and stashes come along) and ignored .env files, which the app usually
-// needs to run; elsewhere, every file but a few heavy folders (MOVE_SKIP).
+// needs to run; elsewhere, every file but a few heavy folders (MOVE_SKIP). Up to
+// 5 GB: video projects carry their footage and renders.
 // Inside the archive:
 //   studio-move.json  what the bridge needs to place it (see exportChat)
 //   project/…         the folder; the repository's top when the chat runs inside one
 //   session/…         Claude: <id>.jsonl, its <id>/ folder (subagents, large
 //                     tool results) and the project's memory/; Codex:
 //                     <yyyy>/<mm>/<dd>/rollout-….jsonl
-const MOVE_MAX_BYTES = 500 * 1024 * 1024;
+const MOVE_MAX_BYTES = 5 * 1024 * 1024 * 1024;
 const MOVE_CHUNK = 512 * 1024;
 const MOVE_DIR = join(tmpdir(), `lizard-studio-move-${process.pid}`);
 const MOVE_KEEP_MS = 60 * 60 * 1000;
 const MOVE_SKIP = new Set(["node_modules", ".venv", "venv", "__pycache__", ".next", ".nuxt", ".turbo", ".cache", ".parcel-cache", ".gradle", ".DS_Store"]);
 const MOVE_ENV_RE = /^\.env(\.[\w.-]+)?$/;
-const moveExports = new Map(); // requestId -> { file, size, timer }
+const moveExports = new Map(); // requestId -> { cancelled, file, size, timer }
 
 function moveGit(args, cwd) {
   return new Promise((resolve) => execFile("git", args, { cwd, env: CHILD_ENV, encoding: "buffer", maxBuffer: 256 * 1024 * 1024 },
     (err, out) => resolve(err ? null : out.toString("utf8"))));
 }
 
-// Counts what the archive will carry and stops the walk once it is over the limit. A long
-// walk reports every second, so the panel knows the helper is still at it.
-function moveBudget(progress) {
+// Counts what the archive will carry and stops the walk once it is over the limit or the
+// move was cancelled. A long walk reports every second, so the panel knows the helper is
+// still at it.
+function moveBudget(job, git) {
   return {
     bytes: 0,
     files: 0,
     told: Date.now(),
     add(st) {
+      if (job.cancelled) throw new Error("Cancelled.");
       if (!st.isFile()) return;
       this.files++;
       this.bytes += st.size;
-      if (this.bytes > MOVE_MAX_BYTES) throw new Error(`The folder is over ${MOVE_MAX_BYTES / 1024 / 1024} MB without its git-ignored files, too big to move.`);
-      if (Date.now() - this.told > 1000) { this.told = Date.now(); progress({ files: this.files, bytes: this.bytes }); }
+      if (this.bytes > MOVE_MAX_BYTES) {
+        throw new Error(`The folder is over ${MOVE_MAX_BYTES / 1024 ** 3} GB${git ? " without its git-ignored files" : ""}, too big to move.`);
+      }
+      if (Date.now() - this.told > 1000) { this.told = Date.now(); job.progress({ phase: "count", files: this.files, bytes: this.bytes }); }
     },
   };
 }
@@ -2690,11 +2696,11 @@ async function moveWalk(abs, rel, out, budget, skip) {
   }
 }
 
-async function moveProjectFiles(cwd, progress) {
+async function moveProjectFiles(cwd, job) {
   const top = (await moveGit(["rev-parse", "--show-toplevel"], cwd))?.trim();
   const root = await realpathAsync(top || cwd);
   const cwdRel = relative(root, await realpathAsync(cwd)).split(sep).join("/");
-  const budget = moveBudget(progress);
+  const budget = moveBudget(job, !!top);
   const entries = [];
   if (top) {
     const listed = await moveGit(["ls-files", "-z", "--cached", "--others", "--exclude-standard"], root);
@@ -2816,8 +2822,9 @@ async function tarEntry(put, name, st, abs) {
   }
 }
 
-async function moveWriteArchive(file, manifest, groups, progress) {
-  const gz = createGzip({ level: 4 });
+async function moveWriteArchive(file, manifest, groups, job, total) {
+  // Footage and renders don't shrink: a big folder packs at the fastest level.
+  const gz = createGzip({ level: total > 512 * 1024 * 1024 ? 1 : 4 });
   const out = createWriteStream(file, { mode: 0o600 });
   const done = new Promise((resolve, reject) => {
     out.on("finish", resolve);
@@ -2831,12 +2838,20 @@ async function moveWriteArchive(file, manifest, groups, progress) {
   await put(json);
   await put(tarPad(json.length));
   let files = 0, bytes = 0, told = Date.now();
-  for (const { prefix, entries } of groups) {
-    for (const e of entries) {
-      await tarEntry(put, prefix + e.rel + (e.st.isDirectory() ? "/" : ""), e.st, e.abs);
-      if (e.st.isFile()) { files++; bytes += e.st.size; }
-      if (Date.now() - told > 1000) { told = Date.now(); progress({ files, bytes }); }
+  try {
+    for (const { prefix, entries } of groups) {
+      for (const e of entries) {
+        if (job.cancelled) throw new Error("Cancelled.");
+        await tarEntry(put, prefix + e.rel + (e.st.isDirectory() ? "/" : ""), e.st, e.abs);
+        if (e.st.isFile()) { files++; bytes += e.st.size; }
+        if (Date.now() - told > 1000) { told = Date.now(); job.progress({ phase: "pack", files, bytes, total }); }
+      }
     }
+  } catch (e) {
+    gz.destroy();
+    out.destroy();
+    done.catch(() => {});
+    throw e;
   }
   gz.end(Buffer.alloc(1024));
   await done;
@@ -2846,11 +2861,14 @@ async function exportChat(msg) {
   const { requestId } = msg;
   if (!requestId) return;
   const reply = (extra) => send({ type: "chatExport", requestId, ...extra });
+  // Registered from the start, so exportChatDone can stop it while it packs.
+  const job = { cancelled: false, file: null, size: 0, timer: null, progress: reply };
+  moveExports.set(requestId, job);
   try {
     const cwd = msg.cwd;
     if (typeof cwd !== "string" || !isAbsolute(cwd) || !existsSync(cwd)) throw new Error("The chat's folder isn't on this computer any more.");
-    reply({ files: 0, bytes: 0 });
-    const project = await moveProjectFiles(cwd, (p) => reply(p));
+    reply({ phase: "count", files: 0, bytes: 0 });
+    const project = await moveProjectFiles(cwd, job);
     const session = await moveSessionFiles(msg.agent, msg.sessionId, cwd, project.budget);
     if (!session) throw new Error("This chat's saved history isn't on this computer.");
     // The folders the session's `cwd` fields can name: as the chat saw it, and resolved.
@@ -2860,28 +2878,38 @@ async function exportChat(msg) {
     const manifest = { v: 1, agent: session.kind, sessionId: msg.sessionId, name: basename(project.root),
       cwdRel: project.cwdRel, roots, git: project.git, session: { kind: session.kind, path: session.path } };
     mkdirSync(MOVE_DIR, { recursive: true, mode: 0o700 });
-    const file = join(MOVE_DIR, randomBytes(8).toString("hex") + ".tar.gz");
-    await moveWriteArchive(file, manifest, [
+    job.file = join(MOVE_DIR, randomBytes(8).toString("hex") + ".tar.gz");
+    reply({ phase: "pack", files: 0, bytes: 0, total: project.budget.bytes });
+    await moveWriteArchive(job.file, manifest, [
       { prefix: "project/", entries: project.entries },
       { prefix: "", entries: session.entries },
-    ], (p) => reply(p));
-    const size = statSync(file).size;
-    const timer = setTimeout(() => dropChatExport(requestId), MOVE_KEEP_MS);
-    timer.unref?.();
-    moveExports.set(requestId, { file, size, timer });
+    ], job, project.budget.bytes);
+    if (job.cancelled) throw new Error("Cancelled.");
+    const size = statSync(job.file).size;
+    job.size = size;
+    moveKeep(requestId, job);
     log("move: packed", project.budget.files, "files,", project.budget.bytes, "bytes ->", size, "bytes");
     reply({ done: true, ok: true, size, files: project.budget.files, bytes: project.budget.bytes, name: manifest.name, git: project.git });
   } catch (e) {
     log("move: pack failed", e?.message);
+    dropChatExport(requestId);
     reply({ done: true, ok: false, error: e?.message || String(e) });
   }
+}
+
+// A packed chat waits for the panel to read it; an hour without a read, it goes.
+function moveKeep(requestId, job) {
+  clearTimeout(job.timer);
+  job.timer = setTimeout(() => dropChatExport(requestId), MOVE_KEEP_MS);
+  job.timer.unref?.();
 }
 
 function exportChatRead(msg) {
   const x = moveExports.get(msg.requestId);
   const offset = Math.max(0, Math.floor(Number(msg.offset) || 0));
   const base = { type: "chatExportChunk", requestId: msg.requestId, offset };
-  if (!x) { send({ ...base, error: "The packed chat is gone. Move it again." }); return; }
+  if (!x?.file || x.cancelled) { send({ ...base, error: "The packed chat is gone. Move it again." }); return; }
+  moveKeep(msg.requestId, x);
   try {
     const fd = openSync(x.file, "r");
     const buf = Buffer.alloc(Math.max(0, Math.min(MOVE_CHUNK, x.size - offset)));
@@ -2896,9 +2924,10 @@ function exportChatRead(msg) {
 function dropChatExport(requestId) {
   const x = moveExports.get(requestId);
   if (!x) return;
+  x.cancelled = true; // a pack still running stops at its next file
   clearTimeout(x.timer);
   moveExports.delete(requestId);
-  rmSync(x.file, { force: true });
+  if (x.file) rmSync(x.file, { force: true });
 }
 process.on("exit", () => { try { rmSync(MOVE_DIR, { recursive: true, force: true }); } catch {} });
 

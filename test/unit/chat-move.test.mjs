@@ -225,12 +225,31 @@ test("a folder over the limit is refused before anything is packed", async (t) =
   const folder = join(dir, "big");
   mkdirSync(folder);
   writeFileSync(join(folder, "huge.bin"), "");
-  truncateSync(join(folder, "huge.bin"), 600 * 1024 * 1024); // sparse: no disk used
+  truncateSync(join(folder, "huge.bin"), 6 * 1024 ** 3); // sparse: no disk used
   const transcript = join(dir, "s.jsonl");
   writeFileSync(transcript, line({ type: "user" }) + "\n");
   const { result } = await pack(dir, transcript, { agent: "claude", sessionId: "11111111-2222-3333-4444-555555555555", cwd: folder });
   assert.equal(result.ok, false);
-  assert.match(result.error, /over 500 MB/);
+  assert.equal(result.error, "The folder is over 5 GB, too big to move.", "no word of git outside a repository");
+});
+
+test("a move cancelled while it packs stops and leaves no archive behind", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "studio-move-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const folder = join(dir, "notes");
+  mkdirSync(folder);
+  writeFileSync(join(folder, "a.md"), "a\n");
+  const transcript = join(dir, "s.jsonl");
+  writeFileSync(transcript, line({ type: "user" }) + "\n");
+  const { scope, sent } = loadHost(dir, transcript);
+  const packing = scope.exportChat({ requestId: "r1", agent: "claude", sessionId: "11111111-2222-3333-4444-555555555555", cwd: folder });
+  scope.dropChatExport("r1"); // the panel's Cancel
+  await packing;
+  const result = sent.filter((m) => m.type === "chatExport").at(-1);
+  assert.equal(result.ok, false);
+  assert.equal(result.error, "Cancelled.");
+  scope.exportChatRead({ requestId: "r1", offset: 0 });
+  assert.match(sent.at(-1).error, /gone/);
 });
 
 test("a chat with no saved history on this computer is not packed", async (t) => {
@@ -245,6 +264,9 @@ test("the bridge refuses parts past the upload's size and uploads it doesn't kno
   const dir = mkdtempSync(join(tmpdir(), "studio-move-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const { ask } = await startBridge(t, dir);
+  const huge = await ask({ type: "cloudUploadStart", size: 7 * 1024 ** 3 });
+  assert.equal(huge.ok, false);
+  assert.match(huge.error, /over 6 GB/);
   const start = await ask({ type: "cloudUploadStart", size: 10 });
   assert.equal(start.ok, true);
   const over = await ask({ type: "cloudUploadPart", uploadId: start.uploadId, offset: 8, data: Buffer.from("abcd").toString("base64") });
@@ -280,7 +302,8 @@ function loadPanel({ bridge, archive }) {
   panel.bind({ post: (msg) => {
     sent.push(msg);
     if (msg.where === "local" && msg.type === "exportChat") {
-      answer({ type: "chatExport", requestId: msg.requestId, files: 3, bytes: 10 });
+      answer({ type: "chatExport", requestId: msg.requestId, phase: "count", files: 3, bytes: 10 });
+      answer({ type: "chatExport", requestId: msg.requestId, phase: "pack", files: 1, bytes: 4, total: 10 });
       answer({ type: "chatExport", requestId: msg.requestId, done: true, ok: true, size: archive.length, files: 3, bytes: 10, git: true });
     } else if (msg.where === "local" && msg.type === "exportChatRead") {
       const data = archive.subarray(msg.offset, msg.offset + 512 * 1024);
@@ -307,7 +330,7 @@ test("the panel moves the packed chat to the cloud in chunks and returns its new
   const moved = await panel.moveChat({ agent: "claude", sessionId: "s", cwd: "/Users/me/app/src" }, (p) => steps.push(p.step));
   assert.deepEqual({ path: moved.path, cwd: moved.cwd, git: moved.git }, { path: "/workspace/app", cwd: "/workspace/app/src", git: true });
   assert.ok(got.equals(archive), "every byte arrived where it belongs");
-  assert.deepEqual([...new Set(steps)], ["pack", "upload", "unpack"]);
+  assert.deepEqual([...new Set(steps)], ["count", "pack", "upload", "unpack"]);
   const parts = sent.filter((m) => m.type === "cloudUploadPart").map((m) => m.offset).sort((a, b) => a - b);
   assert.deepEqual(parts, [0, 512 * 1024, 1024 * 1024]);
   assert.equal(sent.filter((m) => m.type === "exportChat")[0].where, "local");
@@ -326,6 +349,31 @@ test("a part the cloud refuses stops the move and drops both copies", async () =
   assert.ok(!sent.some((m) => m.type === "cloudMoveIn"));
   assert.ok(sent.some((m) => m.type === "cloudUploadCancel" && m.uploadId === "u1"));
   assert.ok(sent.some((m) => m.type === "exportChatDone"));
+});
+
+test("Cancel during the upload stops it and drops both copies", async () => {
+  const archive = randomBytes(20 * 512 * 1024); // 20 chunks, 6 in flight at once
+  const abort = new AbortController();
+  let parts = 0;
+  const { panel, sent } = loadPanel({ archive, bridge: (msg) => {
+    if (msg.type === "cloudUploadStart") return { ok: true, uploadId: "u1" };
+    if (msg.type === "cloudUploadPart") { if (++parts === 2) abort.abort(); return { ok: true }; }
+    if (msg.type === "cloudMoveIn") return { ok: true, path: "/workspace/x", cwd: "/workspace/x" };
+  } });
+  await panel.ready;
+  await assert.rejects(panel.moveChat({ agent: "claude", sessionId: "s", cwd: "/x" }, () => {}, abort.signal), (e) => e.cancelled === true);
+  await new Promise((r) => setTimeout(r, 20)); // lanes still in flight see the cancel
+  assert.ok(parts < 20, `the upload stopped (${parts} of 20 parts sent)`);
+  assert.ok(!sent.some((m) => m.type === "cloudMoveIn"));
+  assert.ok(sent.some((m) => m.type === "cloudUploadCancel" && m.uploadId === "u1"));
+  assert.ok(sent.some((m) => m.type === "exportChatDone"));
+});
+
+test("a v4 bridge refuses a big archive: the move says how to update it", async () => {
+  const archive = randomBytes(1000);
+  const { panel } = loadPanel({ archive, bridge: (msg) => (msg.type === "cloudUploadStart" ? { ok: false, error: "Bad upload size." } : null) });
+  await panel.ready;
+  await assert.rejects(panel.moveChat({ agent: "claude", sessionId: "s", cwd: "/x" }), /older Lizard Studio\. Pause it in Settings → Cloud/);
 });
 
 test("a bridge too old to take uploads never answers: the move says how to update it", async () => {

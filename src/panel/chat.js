@@ -11279,16 +11279,11 @@
     renderTabs();
     // The agent here stops first, so the session can't change while it is copied.
     if (chat.started) { post({ type: "close", id: chat.id, where: "local" }); chat.started = false; }
-    const note = systemNote(chat, "Moving to the cloud…");
-    const say = (text) => { note.lastElementChild.textContent = text; };
-    const mb = (n) => (n / 1048576).toFixed(n < 10 * 1048576 ? 1 : 0) + " MB";
+    const abort = new AbortController();
+    const note = moveProgressNote(chat, () => abort.abort());
     const from = chat.cwd;
     try {
-      const moved = await cloud.moveChat({ agent: chat.harness || DEFAULT_HARNESS, sessionId, cwd: from }, (p) => {
-        if (p.step === "pack") say(`Moving to the cloud: packing the folder${p.files ? ` (${p.files.toLocaleString()} files)` : ""}…`);
-        else if (p.step === "upload") say(`Moving to the cloud: uploading ${mb(p.sent || 0)} of ${mb(p.size || 0)}…`);
-        else if (p.step === "unpack") say("Moving to the cloud: unpacking…");
-      });
+      const moved = await cloud.moveChat({ agent: chat.harness || DEFAULT_HARNESS, sessionId, cwd: from }, note.show, abort.signal);
       chat.where = "cloud";
       chat.cwd = moved.cwd;
       rememberCwd(moved.cwd, "cloud");
@@ -11302,7 +11297,7 @@
       chat.diffDrawerOpen = false;
       chat.diffCollapsedFiles.clear();
       chat.moveNote = `[Lizard Studio: the user moved this chat from their computer to their Lizard cloud sandbox. The folder ${from} is now ${moved.cwd}; earlier messages still show the old paths. Git-ignored files such as node_modules and builds stayed behind (.env files came along), so install dependencies before running the project.]`;
-      say(`Moved to the cloud: ${moved.cwd}`);
+      note.finish(`Moved to the cloud: ${moved.cwd}`);
       chat.moving = false;
       savePrefs();
       if (chat.id === activeId) syncComposer();
@@ -11311,11 +11306,82 @@
       if (chat.id === activeId) startChatSession(chat);
     } catch (e) {
       note.remove();
-      warn(`Couldn't move the chat: ${String(e?.message || e).replace(/[.\s]*$/, ".")} It still runs on this computer.`);
+      if (e?.cancelled) systemNote(chat, "Move cancelled. The chat still runs on this computer.", null, { ttl: 8000, dismissible: true });
+      else warn(`Couldn't move the chat: ${String(e?.message || e).replace(/[.\s]*$/, ".")} It still runs on this computer.`);
     } finally {
       chat.moving = false;
       renderTabs();
     }
+  }
+
+  // The move's note in the chat: the step, a bar, and how much is done and left. `show` takes
+  // cloud-panel.js's progress; `finish` turns it into a plain note.
+  function moveProgressNote(chat, onCancel) {
+    const note = el("div", "sys-note move-note");
+    const head = el("div", "move-head");
+    const label = el("span", "move-label", "Moving to the cloud");
+    const cancel = el("button", "move-cancel", "Cancel");
+    cancel.type = "button";
+    cancel.addEventListener("click", () => {
+      cancel.disabled = true;
+      cancel.textContent = "Cancelling…";
+      onCancel();
+    });
+    head.append(label, cancel);
+    const bar = el("div", "move-bar busy");
+    const fill = el("span", "move-fill");
+    bar.appendChild(fill);
+    bar.setAttribute("role", "progressbar");
+    bar.setAttribute("aria-label", "Moving to the cloud");
+    const detail = el("div", "move-detail", "");
+    note.append(head, bar, detail);
+    append(chat, note);
+    const size = (n) => (n >= 1024 ** 3 ? (n / 1024 ** 3).toFixed(1) + " GB" : (n / 1048576).toFixed(n < 10 * 1048576 ? 1 : 0) + " MB");
+    const fraction = (done, total) => {
+      const pct = total > 0 ? Math.min(100, (100 * done) / total) : 0;
+      bar.classList.remove("busy");
+      fill.style.width = pct.toFixed(1) + "%";
+      bar.setAttribute("aria-valuenow", String(Math.round(pct)));
+    };
+    const busy = () => { bar.classList.add("busy"); fill.style.width = ""; bar.removeAttribute("aria-valuenow"); };
+    // Time left from the average speed since the upload began, once there is enough to go on.
+    let upload = null;
+    const timeLeft = (sent, total) => {
+      const now = Date.now();
+      if (!upload) upload = { at: now, sent };
+      const secs = (now - upload.at) / 1000, rate = (sent - upload.sent) / Math.max(secs, 0.001);
+      if (secs < 3 || rate <= 0) return "";
+      const left = (total - sent) / rate;
+      return left < 60 ? " · under a minute" : ` · about ${Math.ceil(left / 60)} min`;
+    };
+    return {
+      show(p) {
+        if (p.step === "count") {
+          label.textContent = "Moving to the cloud: counting files";
+          busy();
+          detail.textContent = p.files ? `${p.files.toLocaleString()} files · ${size(p.bytes || 0)}` : "";
+        } else if (p.step === "pack") {
+          label.textContent = "Moving to the cloud: packing";
+          fraction(p.bytes || 0, p.total || 0);
+          detail.textContent = `${size(p.bytes || 0)} of ${size(p.total || 0)} packed`;
+        } else if (p.step === "upload") {
+          const sent = p.sent || 0, total = p.size || 0;
+          label.textContent = "Moving to the cloud: uploading";
+          fraction(sent, total);
+          detail.textContent = `${size(sent)} of ${size(total)} · ${size(Math.max(0, total - sent))} left${timeLeft(sent, total)}`;
+        } else if (p.step === "unpack") {
+          label.textContent = "Moving to the cloud: unpacking";
+          busy();
+          detail.textContent = "";
+          cancel.remove(); // the cloud is placing the files now; the move finishes
+        }
+      },
+      finish(text) {
+        note.className = "sys-note";
+        note.replaceChildren(el("span", null, text));
+      },
+      remove() { note.remove(); },
+    };
   }
 
   function toggleHarnessMenu() {

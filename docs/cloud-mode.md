@@ -64,12 +64,14 @@ A sandbox death loses running processes, `/tmp`, Docker images and the last unwr
 In the chat list, the dot of a chat on this computer is a button. It opens "Runs on" with **Move to the cloud**:
 
 1. The panel stops the chat's agent on this computer, so the session can't change while it is copied.
-2. The helper packs the folder and the session into one `.tar.gz` (`exportChat`, host v44). In a git repository it takes what `git ls-files --cached --others --exclude-standard` lists, the `.git` folder and ignored `.env` files. Elsewhere it takes everything but `node_modules`, `.venv` and a few other heavy folders. The limit is 500 MB of files. A chat in a subfolder of a repository takes the whole repository.
-3. Meanwhile the panel wakes the cloud. It reads the archive in 512 KB chunks and sends them to the bridge, four at a time (`cloudUploadStart`, `cloudUploadPart`, bridge v4).
+2. The helper packs the folder and the session into one `.tar.gz` (`exportChat`, host v44). In a git repository it takes what `git ls-files --cached --others --exclude-standard` lists, the `.git` folder and ignored `.env` files. Elsewhere it takes everything but `node_modules`, `.venv` and a few other heavy folders. The limit is 5 GB of files, so a video project keeps its footage and renders. A chat in a subfolder of a repository takes the whole repository.
+3. Meanwhile the panel wakes the cloud. It reads the archive in 512 KB chunks and sends them to the bridge, six at a time (`cloudUploadStart`, `cloudUploadPart`; bridge v5 takes up to 6 GB packed).
 4. The bridge unpacks it (`cloudMoveIn`). The folder becomes `/workspace/<name>`, or `<name>-2` when the name is taken. A Claude session goes to `~/.claude/projects/<new folder, encoded>/<id>.jsonl`, with its `<id>/` folder and the folder's auto memory (`memory/`, unless the cloud has one for it already); a Codex rollout keeps its `sessions/<yyyy>/<mm>/<dd>/` path. Every `cwd` field that named the old folder names the new one, line for line, so history pages still line up.
 5. The chat now runs in the cloud and resumes the same session. Its next prompt carries one hidden line that tells the agent where the folder went.
 
-Nothing on this computer changes: the folder and the session stay. A chat with nothing said yet just changes place, as from the place chip. A bridge older than v4 never answers the upload; after 30 s the panel asks the user to pause the cloud, which updates the bridge as it wakes.
+A note in the chat shows each step with a bar: files counted, then packed (of the total), then uploaded, with what is left and about how long. Cancel stops the move until the bridge starts unpacking; the helper stops packing and both copies of the archive go.
+
+Nothing on this computer changes: the folder and the session stay. A chat with nothing said yet just changes place, as from the place chip. A bridge older than v4 never answers the upload; after 30 s the panel asks the user to pause the cloud, which updates the bridge as it wakes. A v4 bridge answers an archive over 1 GB with "Bad upload size.", and the panel asks for the same pause.
 
 ## Sandbox load
 
@@ -83,7 +85,7 @@ Whoever can run code in the sandbox can drive the user's signed-in browser. The 
 
 - `test/e2e/cloud-mode.html?cloud=<signedout|trial|setup|error|connected|settings>` draws the real cloud screens on the panel test bed.
 - `test/e2e/cloud-preview.html?screen=<id>` keeps the design mockups.
-- `test/e2e/cloud-mode.html?cloud=mixedmove&docked=1` opens the dot's "Runs on" box on a chat from this computer.
+- `test/e2e/cloud-mode.html?cloud=mixedmove&docked=1` opens the dot's "Runs on" box on a chat from this computer; `cloud=mixedmoving` shows that chat's move halfway through packing.
 - `test/unit/chat-move.test.mjs` packs a real git repository with the host's code, sends it to a bridge over its WebSocket, and checks the folder, the branch, the edits not yet committed and the session in its new place.
 - The live path was tested with the unpacked extension loaded into a separate headless Chrome (`Extensions.loadUnpacked` over `--remote-debugging-pipe` with `--enable-unsafe-extension-debugging`): the panel connected to a test sandbox in 3 s, and the agent's MCP relay in the sandbox opened a tab, read its text and took a screenshot in that Chrome.
 

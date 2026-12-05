@@ -177,7 +177,7 @@
         // Chats on this computer and in the cloud in one list (cloud.js two-host port).
         if (cloudScenario.startsWith("mixed")) {
           const now = Date.now();
-          store.rkChatV2 = { activeId: ["mixedfolder", "mixedplace", "mixedchips"].includes(cloudScenario) ? "n1" : "c1", lastHarness: "claude", lastCwd: "/Users/me/Desktop/landing", tabs: [
+          store.rkChatV2 = { activeId: ["mixedfolder", "mixedplace", "mixedchips"].includes(cloudScenario) ? "n1" : cloudScenario === "mixedmoving" ? "l1" : "c1", lastHarness: "claude", lastCwd: "/Users/me/Desktop/landing", tabs: [
             ...(["mixedfolder", "mixedplace", "mixedchips"].includes(cloudScenario) ? [{ id: "n1", title: "New chat", harness: "claude", cwd: "/Users/me/Desktop/landing" }] : []),
             { id: "l1", title: "Fix the pricing table", harness: "claude", cwd: "/Users/me/Desktop/landing", sessionId: "s1", lastActivityAt: now - 4 * 60000 },
             { id: "c1", where: "cloud", title: "Nightly data import", harness: "claude", cwd: "/workspace/importer", sessionId: "s2", lastActivityAt: now - 20 * 60000 },
@@ -285,6 +285,18 @@
             await new Promise((r) => setTimeout(r, 400));
             document.querySelector(".chat-menu-dot.movable")?.click();
             await new Promise((r) => setTimeout(r, 300));
+          }
+          // The same chat on its way: Move to the cloud, then the helper halfway through packing.
+          if (cloudScenario === "mixedmoving") {
+            document.querySelector("#menu-btn")?.click();
+            await new Promise((r) => setTimeout(r, 400));
+            document.querySelector(".chat-menu-dot.movable")?.click();
+            await new Promise((r) => setTimeout(r, 300));
+            document.querySelector(".chat-place-menu button.branch-item")?.click();
+            await new Promise((r) => setTimeout(r, 300));
+            const requestId = window.__test.posted("exportChat").at(-1)?.requestId;
+            window.__test.emit({ type: "chatExport", requestId, phase: "pack", files: 1240, bytes: 1.3 * 1024 ** 3, total: 3.4 * 1024 ** 3, where: "local" });
+            await new Promise((r) => setTimeout(r, 400));
           }
           if (cloudScenario === "mixedfolder") { document.querySelector("#folder-btn")?.click(); await new Promise((r) => setTimeout(r, 400)); }
           if (cloudScenario === "mixedplace") { document.querySelector("#place-btn")?.click(); await new Promise((r) => setTimeout(r, 600)); }

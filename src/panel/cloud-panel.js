@@ -605,12 +605,24 @@
   // a few at a time, and the bridge unpacks it into /workspace and answers with the chat's new
   // folder. A bridge too old to know the request never answers: OLD_BRIDGE says what to do.
   const MOVE_CHUNK = 512 * 1024;
-  const MOVE_LANES = 4;
+  const MOVE_LANES = 6;
   const MOVE_WAIT_MS = 30000;
   const MOVE_WAKE_MS = 4 * 60 * 1000;
   const MOVE_UNPACK_MS = 15 * 60 * 1000;
   const OLD_BRIDGE = "The cloud runs an older Lizard Studio. Pause it in Settings → Cloud, then move the chat again: it updates as it wakes.";
   const localWaiting = new Map(); // "requestId" or "requestId@offset" -> message handler
+  const cancelled = () => Object.assign(new Error("Cancelled."), { cancelled: true });
+  // `promise`, or a cancel as soon as `signal` aborts.
+  function abortable(promise, signal) {
+    if (!signal) return promise;
+    return new Promise((resolve, reject) => {
+      if (signal.aborted) { reject(cancelled()); return; }
+      const stop = () => reject(cancelled());
+      signal.addEventListener("abort", stop, { once: true });
+      promise.then((v) => { signal.removeEventListener("abort", stop); resolve(v); },
+        (e) => { signal.removeEventListener("abort", stop); reject(e); });
+    });
+  }
   // One request to the bridge; fails with `late` when no answer comes in `ms`.
   const LATE = "The cloud stopped answering.";
   function cloudAsk(msg, ms = MOVE_WAIT_MS, late = LATE) {
@@ -641,7 +653,8 @@
       check();
     });
   }
-  // The helper packs the chat; `progress` hears { files, bytes } while it does.
+  // The helper packs the chat. `progress` hears it count the files ({ step: "count", files,
+  // bytes }), then write them ({ step: "pack", files, bytes, total }).
   function packChat(requestId, chat, progress) {
     return new Promise((resolve, reject) => {
       let timer = null;
@@ -650,7 +663,11 @@
         timer = setTimeout(() => { localWaiting.delete(requestId); reject(new Error("The helper on this computer stopped answering.")); }, 60000);
       };
       localWaiting.set(requestId, (msg) => {
-        if (!msg.done) { quiet(); progress({ step: "pack", files: msg.files || 0, bytes: msg.bytes || 0 }); return; }
+        if (!msg.done) {
+          quiet();
+          progress({ step: msg.phase === "pack" ? "pack" : "count", files: msg.files || 0, bytes: msg.bytes || 0, total: msg.total || 0 });
+          return;
+        }
         clearTimeout(timer);
         localWaiting.delete(requestId);
         if (msg.ok) resolve(msg); else reject(new Error(msg.error || "Couldn't pack the chat."));
@@ -680,20 +697,26 @@
     });
   }
   // chat: { agent, sessionId, cwd } on this computer. Resolves to { path, cwd } in the cloud.
-  // `progress` hears { step: "pack" | "upload" | "unpack", files?, bytes?, sent?, size? }.
-  async function moveChat(chat, progress = () => {}) {
+  // `progress` hears { step: "count" | "pack" | "upload" | "unpack", files?, bytes?, total?,
+  // sent?, size? }. An abort of `signal` cancels it (an error with `cancelled`) until the
+  // bridge starts unpacking; from then on the move finishes.
+  async function moveChat(chat, progress = () => {}, signal = null) {
     const requestId = newReq();
     let uploadId = null;
     try {
-      progress({ step: "pack", files: 0, bytes: 0 });
+      progress({ step: "count", files: 0, bytes: 0 });
       // The cloud wakes while the folder is packed.
-      const [packed] = await Promise.all([packChat(requestId, chat, progress), cloudAwake()]);
+      const [packed] = await abortable(Promise.all([packChat(requestId, chat, progress), cloudAwake()]), signal);
       const size = packed.size;
       progress({ step: "upload", sent: 0, size });
       // Silence from a connected cloud means a bridge that doesn't know the request.
       const silence = () => (cloudPhase() === "connected" ? OLD_BRIDGE : LATE);
-      uploadId = (await cloudAsk({ type: "cloudUploadStart", size, bytes: packed.bytes }, MOVE_WAIT_MS, silence)).uploadId;
+      // A v4 bridge takes 1 GB at most and says "Bad upload size." to more: it needs the update too.
+      const started = cloudAsk({ type: "cloudUploadStart", size, bytes: packed.bytes }, MOVE_WAIT_MS, silence)
+        .catch((e) => { throw /^Bad upload size/.test(e.message) ? new Error(OLD_BRIDGE) : e; });
+      uploadId = (await abortable(started, signal)).uploadId;
       let next = 0, sent = 0, failed = null;
+      signal?.addEventListener("abort", () => { failed = failed || cancelled(); }, { once: true });
       const lane = async () => {
         while (next < size && !failed) {
           const offset = next;
@@ -706,7 +729,7 @@
           } catch (e) { failed = failed || e; }
         }
       };
-      await Promise.all(Array.from({ length: MOVE_LANES }, lane));
+      await abortable(Promise.all(Array.from({ length: MOVE_LANES }, lane)), signal);
       if (failed) throw failed;
       progress({ step: "unpack" });
       const placed = await cloudAsk({ type: "cloudMoveIn", uploadId }, MOVE_UNPACK_MS);

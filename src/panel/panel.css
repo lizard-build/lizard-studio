@@ -2213,6 +2213,40 @@ button.chat-menu-dot:focus-visible { outline: 1px solid var(--control-primary); 
   transition: opacity 0.12s ease, background 0.12s ease;
 }
 .sys-note .sys-close:hover { opacity: 1; background: rgba(255, 255, 255, 0.08); }
+/* A chat moving to the cloud: the step, a bar, and how much is done and left. */
+.sys-note.move-note {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  width: min(380px, 92%);
+  padding: 8px 12px 9px;
+  text-align: left;
+}
+.move-head { display: flex; align-items: center; gap: 8px; }
+.move-label { flex: 1 1 auto; min-width: 0; color: var(--text-primary); }
+.move-cancel {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+.move-cancel:hover { background: rgba(255, 255, 255, 0.08); color: var(--text-primary); }
+.move-cancel:disabled { cursor: default; opacity: 0.6; background: transparent; }
+.move-bar { position: relative; height: 4px; border-radius: 2px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
+.move-fill { position: absolute; top: 0; bottom: 0; left: 0; width: 0; border-radius: 2px; background: var(--control-primary); transition: width 0.3s ease; }
+/* No total yet (counting, unpacking): a short piece sweeps across. */
+.move-bar.busy .move-fill { width: 30%; transition: none; animation: move-busy 1.2s ease-in-out infinite; }
+@keyframes move-busy { from { left: -30%; } to { left: 100%; } }
+@media (prefers-reduced-motion: reduce) {
+  .move-bar.busy .move-fill { width: 100%; opacity: 0.35; animation: none; }
+}
+.move-detail { color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
+.move-detail:empty { display: none; }
 .sys-note.leaving {
   opacity: 0;
   transition: opacity 0.18s ease;
