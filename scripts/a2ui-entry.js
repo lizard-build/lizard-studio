@@ -9,7 +9,8 @@
 // and secondary buttons, the site's checkbox and tab picker, sentence case, no monospace.
 // The catalog id stays the basic catalog's, so agents write plain A2UI.
 import { MessageProcessor } from "@a2ui/web_core";
-import { basicCatalog } from "@a2ui/web_core/catalogs/basic/v1";
+import { basicCatalog, setMarkdownRenderer } from "@a2ui/web_core/catalogs/basic/v1";
+import { renderMarkdown } from "@a2ui/markdown-it";
 import { html, nothing, unsafeCSS } from "lit";
 import { unsafeSVG } from "lit/directives/unsafe-svg.js";
 import "@a2ui/lit";
@@ -134,6 +135,11 @@ const STYLES = {
     .a2ui-modal-dialog { border-radius: 12px; border: 1px solid var(--border-primary, #2e2e2e); background: var(--bg-secondary, #141414); color: var(--text-primary, #e9edf4); box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55); }
     .a2ui-modal-overlay { background: rgba(0, 0, 0, 0.6); }`,
 };
+
+// Text renders its string as markdown. Without a renderer A2UI shows it as plain text and
+// warns once in the console (it surfaced as an error on chrome://extensions); the official
+// one is markdown-it with DOMPurify, so what an agent writes is sanitized before it is drawn.
+setMarkdownRenderer(renderMarkdown);
 
 // Each catalog component under its own tag, its styles followed by Studio's. Icon also draws
 // its named icons with Phosphor: the official one writes the name as a Material Icons font
