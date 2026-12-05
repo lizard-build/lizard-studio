@@ -1583,6 +1583,15 @@ function rejectPendingPrompts(s, message) {
 async function startSession(msg) {
   const id = msg.id || "default";
   const cwd = msg.cwd;
+  // A panel that reconnected without knowing this chat is mid-turn (a reload, or a cloud host
+  // that connected after the rest restored) asks to start the same thread again. Closing the
+  // session for that would end the turn: keep it running and answer as if it had started.
+  const live = sessions.get(id);
+  if (live && live.running && live.threadId && (!msg.resume || msg.resume === live.threadId) && (!cwd || live.cwd === cwd)) {
+    log("start for a turn already running on the same thread: keeping it, id=", id);
+    send({ type: "started", id, agent: "codex", cwd: live.cwd, model: live.model, effort: live.effort, permissionMode: live.mode });
+    return;
+  }
   if (!cwd || !existsSync(cwd)) {
     send({ type: "needsFolder", id, message: "Choose a project folder to start a session." });
     return;

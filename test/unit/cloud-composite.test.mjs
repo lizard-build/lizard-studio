@@ -124,3 +124,28 @@ test("cloud chats from the old separate list join the one list; empty ones stay 
   assert.equal(store.rkChatV2Cloud, undefined);
   assert.deepEqual(JSON.parse(JSON.stringify(store.rkChatV2.tabs.map((t) => t.id + ":" + (t.where || "local")))), ["here:local", "c1:cloud", "c3:cloud"]);
 });
+
+test("with cloud chats, this computer's restore waits for the cloud's, so the first snapshot has both", async () => {
+  const { local, clouds, got } = await open({ tabs: [{ id: "c", where: "cloud" }] });
+  local.receive({ type: "daemonSnapshot", sessions: [] });
+  local.receive({ type: "daemonRestoreDone" });
+  assert.ok(!got.some((m) => m.type === "daemonRestoreDone"), "held until the cloud restores");
+  clouds[0].receive({ type: "daemonSnapshot", sessions: [{ id: "c", running: true }] });
+  clouds[0].receive({ type: "daemonRestoreDone" });
+  const types = got.map((m) => m.type + "@" + m.where);
+  assert.deepEqual(types, ["daemonSnapshot@local", "daemonSnapshot@cloud", "daemonRestoreDone@local"]);
+  assert.ok(!got.some((m) => m.type === "cloudRestoreDone"), "no late hand-over: it was in the snapshot");
+});
+
+test("without cloud chats, this computer's restore is not held", async () => {
+  const { local, got } = await open();
+  local.receive({ type: "daemonRestoreDone" });
+  assert.equal(got.at(-1).type, "daemonRestoreDone");
+});
+
+test("a cloud that drops before restoring releases this computer's restore", async () => {
+  const { local, clouds, got } = await open({ tabs: [{ id: "c", where: "cloud" }] });
+  local.receive({ type: "daemonRestoreDone" });
+  clouds[0].drop("needs a size");
+  assert.ok(got.some((m) => m.type === "daemonRestoreDone" && m.where === "local"));
+});

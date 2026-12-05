@@ -1395,6 +1395,22 @@ async function askOrAllowTool(s, id, obj) {
   });
 }
 
+// A panel that reconnected without knowing a chat is mid-turn (a reload, or a cloud host that
+// connected after the rest restored) sends `start` with the same conversation. Restarting for
+// that would kill the turn and throw away the user's work: keep the live process and answer
+// as if it had just started. Only the panel's `start` asks this; Stop, model switches and
+// rewinds restart on purpose through startClaude directly.
+function keepRunningTurn({ id, cwd, resume }) {
+  id = id || "default";
+  const live = sessions.get(id);
+  if (!live || !live.child || live.child.exitCode != null || live.child.killed || !live.turnRunning) return false;
+  if (resume && live.sessionId && live.sessionId !== resume) return false;
+  if (cwd && live.cwd !== cwd) return false;
+  log("start for a turn already running in the same conversation: keeping it, id=", id);
+  send({ type: "started", id, pid: live.child.pid, cwd: live.cwd, model: live.model, effort: live.effort, permissionMode: live.mode });
+  return true;
+}
+
 function startClaude({ id, cwd, model, effort, permissionMode, resume }) {
   id = id || "default";
   if (permissionMode && !["default", "manual", "acceptEdits", "auto", "bypassPermissions", "dontAsk", "plan"].includes(permissionMode)) {
@@ -3212,7 +3228,7 @@ function handle(msg) {
       configWrite(id, msg);
       break;
     case "start":
-      startClaude(msg);
+      if (!keepRunningTurn(msg)) startClaude(msg);
       break;
     case "prompt":
       sendPrompt(id, msg.text, msg.images);

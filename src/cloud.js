@@ -583,6 +583,18 @@
     let local = null, localUp = false, localGone = false;
     let cloud = null, cloudOpen = false, cloudReplaying = false, cloudRetry = null, cloudTries = 0;
     let attachMsg = null, closed = false;
+    // This computer's "restore done" waits for the cloud's (up to RESTORE_WAIT_MS) when cloud
+    // chats are expected: the panel's first snapshot must already know a cloud chat is
+    // mid-turn, or the panel starts it again and the host would end the turn (2026-12-05).
+    const RESTORE_WAIT_MS = 8000;
+    let cloudIdsKnown = false, cloudRestored = false, heldRestore = null, heldTimer = null;
+    const releaseRestore = () => {
+      clearTimeout(heldTimer);
+      heldTimer = null;
+      const held = heldRestore;
+      heldRestore = null;
+      if (held) emit(held);
+    };
     const emit = (msg) => { if (!closed) for (const fn of listeners.message) { try { fn(msg); } catch (e) { console.error("[Studio cloud]", e); } } };
     const fail = (reason) => {
       if (closed) return;
@@ -605,11 +617,25 @@
       if (msg.type === "browser" && msg.bid != null) bids.set(msg.bid, host);
       // With no helper here the cloud is the host: its restore is the restore.
       if (host === "cloud" && !localGone) {
-        if (msg.type === "daemonRestoreDone") { cloudReplaying = false; emit({ type: "cloudRestoreDone", where: "cloud" }); return; }
+        if (msg.type === "daemonRestoreDone") {
+          cloudReplaying = false;
+          cloudRestored = true;
+          // This computer's restore was waiting for this one: release it, and the panels get
+          // both hosts' chats in one snapshot. Otherwise the cloud's chats join late.
+          if (heldRestore) releaseRestore();
+          else emit({ type: "cloudRestoreDone", where: "cloud" });
+          return;
+        }
         if (cloudReplaying && msg.type !== "daemonSnapshot") msg.replaying = true;
         // This computer's helper speaks for the host while it is here.
         if (HOST_LEVEL.has(msg.type) && !localGone && msg.type !== "agentExit") return;
       } else if (msg.type === "ready") localUp = true;
+      if (host === "local" && msg.type === "daemonRestoreDone" && !cloudRestored && (!cloudIdsKnown || cloud)) {
+        heldRestore = msg;
+        clearTimeout(heldTimer);
+        heldTimer = setTimeout(releaseRestore, RESTORE_WAIT_MS);
+        return;
+      }
       emit(msg);
     }
     function startLocal() {
@@ -636,6 +662,7 @@
       cloud.onDisconnect.addListener(() => {
         const reason = cloud?.error || "The cloud connection closed.";
         cloud = null; cloudOpen = false; cloudReplaying = false;
+        releaseRestore();
         endCloudChats();
         if (closed) return;
         // Only the cloud serves (no helper here): the panel shows the cloud's screens.
@@ -696,6 +723,7 @@
         closed = true;
         composites.delete(port);
         clearTimeout(cloudRetry);
+        clearTimeout(heldTimer);
         try { local?.disconnect(); } catch (_) {}
         try { cloud?.disconnect(); } catch (_) {}
       },
@@ -717,7 +745,10 @@
     // Cloud chats from earlier: connect now unless the sandbox sleeps (it wakes on their first message).
     cloudChatIds().then((ids) => {
       for (const id of ids) if (!where.has(id)) where.set(id, "cloud");
+      cloudIdsKnown = true;
       if (ids.size && status.phase !== "paused" && !localGone) startCloud();
+      // No cloud to wait for (no cloud chats, or the sandbox sleeps): restore now.
+      if (!cloud) releaseRestore();
     });
     return port;
   }
