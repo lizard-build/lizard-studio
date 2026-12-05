@@ -4935,13 +4935,22 @@ button.model-item:focus-visible, button.mode-item:focus-visible, button.branch-i
 .tab-place { display: inline-flex; align-items: center; color: var(--text-tertiary); flex: 0 0 auto; margin-right: 4px; }
 
 /* ---- A2UI interfaces in replies (a2ui.js, vendor/a2ui.js) --------------------------
-   The basic catalog's Lit elements read --a2ui-* custom properties; these put them in
-   Studio's palette (primary as the dashboard's .btn-emerald). */
+   A card like the dashboard's (rounded-xl, #141414, #2E2E2E border). The components style
+   themselves inside their shadow roots (scripts/a2ui-entry.js); these set the shared scale:
+   Body 14/20 and 12px for the small tokens, 4/8/12/16/24px spacing, Studio's font. */
 .a2ui-block {
-  margin: 8px 0; padding: 12px 14px; border-radius: 12px;
+  margin: 8px 0; padding: 16px; border-radius: 12px;
   background: var(--bg-secondary); border: 1px solid var(--border-primary);
+  color: var(--text-primary);
+  font-family: var(--font-family); font-size: 14px; line-height: 20px;
   --a2ui-font-family: var(--font-family);
   --a2ui-font-family-title: var(--font-family);
+  --a2ui-font-size: 14px;
+  --a2ui-font-size-xs: 12px; --a2ui-font-size-s: 12px; --a2ui-font-size-m: 14px;
+  --a2ui-font-size-l: 14px; --a2ui-font-size-xl: 14px; --a2ui-font-size-2xl: 14px;
+  --a2ui-line-height-body: 20px; --a2ui-line-height-headings: 20px;
+  --a2ui-label-font-size: 12px; --a2ui-label-font-weight: 500;
+  --a2ui-spacing-xs: 4px; --a2ui-spacing-s: 8px; --a2ui-spacing-m: 12px; --a2ui-spacing-l: 16px; --a2ui-spacing-xl: 24px;
   --a2ui-color-background: transparent;
   --a2ui-color-surface: var(--bg-secondary);
   --a2ui-color-on-background: var(--text-primary);
@@ -4949,22 +4958,10 @@ button.model-item:focus-visible, button.mode-item:focus-visible, button.branch-i
   --a2ui-text-color-text: var(--text-primary);
   --a2ui-text-caption-color: var(--text-secondary);
   --a2ui-color-primary: #10b981;
-  --a2ui-color-primary-hover: #059669;
-  --a2ui-color-primary-light: rgba(16, 185, 129, 0.16);
-  --a2ui-color-primary-dark: #047857;
   --a2ui-color-on-primary: #fff;
-  --a2ui-color-secondary: var(--control-secondary);
-  --a2ui-color-secondary-hover: var(--control-secondary-hover);
-  --a2ui-color-on-secondary: var(--text-primary);
-  --a2ui-color-input: var(--bg-primary);
-  --a2ui-color-on-input: var(--text-primary);
   --a2ui-color-border: var(--border-primary);
-  --a2ui-textfield-color-border-focus: #10b981;
+  --a2ui-border: 1px solid var(--border-primary);
   --a2ui-border-radius: 8px;
-  --a2ui-textfield-border-radius: 8px;
-  --a2ui-choicepicker-chip-background-selected: rgba(16, 185, 129, 0.16);
-  color: var(--text-primary);
-  font-size: 13px;
   accent-color: #10b981;
 }
 .a2ui-pending, .a2ui-loading { display: flex; align-items: center; gap: 8px; color: var(--text-secondary); font-size: 12px; }

@@ -99,9 +99,14 @@
     return element;
   }
 
+  // The processor reports one problem through both of its channels: show each message once.
   function showError(entry, message) {
+    const text = String(message).slice(0, 400);
+    entry.shown = entry.shown || new Set();
+    if (entry.shown.has(text)) return;
+    entry.shown.add(text);
     entry.errors.classList.remove("hidden");
-    entry.errors.appendChild(el("div", "a2ui-error", String(message).slice(0, 400)));
+    entry.errors.appendChild(el("div", "a2ui-error", text));
   }
 
   // Blocks whose reply left the screen for good are dropped after a while, so the cache does
