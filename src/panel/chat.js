@@ -10127,12 +10127,13 @@
     els.folder.querySelector(".folder-label").textContent = folderLabel(chat.cwd);
     els.folder.title = chat.cwd ? (chat.where === "cloud" ? "In the cloud: " : "") + chat.cwd : "Choose a project folder to start";
     els.folder.classList.toggle("in-cloud", chat.where === "cloud");
-    const folderIc = els.folder.querySelector(".folder-ic");
     const place = chat.where === "cloud" ? "cloud" : "local";
-    if (folderIc && folderIc.dataset.place !== place) {
-      folderIc.dataset.place = place;
-      folderIc.innerHTML = place === "cloud" ? CLOUD_ICON.replace(/width="12" height="12"/, 'width="14" height="14"') : ICON("folder", 14);
+    if (els.place.dataset.place !== place) {
+      els.place.dataset.place = place;
+      els.place.querySelector(".place-ic").innerHTML = place === "cloud" ? CLOUD_ICON.replace(/width="12" height="12"/, 'width="14" height="14"') : ICON("laptop", 14);
+      els.place.querySelector(".place-label").textContent = place === "cloud" ? "Cloud" : "This computer";
     }
+    els.place.classList.toggle("in-cloud", place === "cloud");
     cloudGate?.sync(chat);
     // Highlight the chip until a folder is picked — it's required to start.
     els.folder.classList.toggle("needs-folder", !chat.cwd);
@@ -11002,6 +11003,61 @@
     return (chat && chat.harness) || lastHarness || DEFAULT_HARNESS;
   }
 
+  // ---- where a chat runs --------------------------------------------------------
+  function togglePlaceMenu() {
+    if (!els.placeMenu) return;
+    if (menuIsOpen(els.placeMenu)) { closeMenu(els.placeMenu); return; }
+    renderPlaceMenu();
+    openMenu(els.placeMenu);
+  }
+  function renderPlaceMenu() {
+    const chat = chats.get(activeId);
+    const current = chat?.where === "cloud" ? "cloud" : "local";
+    els.placeMenu.innerHTML = "";
+    els.placeMenu.appendChild(el("div", "branch-head", "Runs on"));
+    const places = [
+      { id: "local", label: "This computer", icon: ICON("laptop", 13), note: localHelper ? "" : "Install" },
+      { id: "cloud", label: "Cloud", icon: CLOUD_ICON.replace(/width="12" height="12"/, 'width="13" height="13"'), note: cloudOn() ? "" : "Sign in" },
+    ];
+    for (const p of places) {
+      const isCur = p.id === current;
+      const row = el("button", "branch-item" + (isCur ? " current" : ""));
+      row.type = "button";
+      row.setAttribute("aria-pressed", String(isCur));
+      const ic = el("span", "branch-item-ic");
+      ic.innerHTML = p.icon;
+      row.appendChild(ic);
+      row.appendChild(el("span", "branch-item-name", p.label));
+      if (p.note) row.appendChild(el("span", "branch-item-note", p.note));
+      const chk = el("span", "branch-item-check");
+      if (isCur) chk.innerHTML = ICON("check", 13);
+      row.appendChild(chk);
+      row.addEventListener("click", () => {
+        closeMenu(els.placeMenu);
+        if (!isCur && chat) choosePlace(chat, p.id);
+      });
+      els.placeMenu.appendChild(row);
+    }
+  }
+  // Like an agent switch: an empty chat moves (in the place's last folder), a chat with a
+  // conversation stays and a new chat opens in the other place.
+  function choosePlace(chat, where) {
+    if (!chat || (chat.where === "cloud" ? "cloud" : "local") === where) return;
+    const cwd = where === "cloud" ? (lastCloudCwd || "/workspace") : lastCwd;
+    if ((!chat.empty && !chatHasEmptyView(chat)) || chat.turnRunning || chat.queue.length) {
+      lastWhere = where;
+      createChat({ where, cwd, harness: chat.harness });
+      return;
+    }
+    if (cwd) { applyFolder(chat, cwd, where); return; }
+    chat.where = where;
+    chat.cwd = null;
+    lastWhere = where;
+    savePrefs();
+    syncComposer();
+    renderTabs();
+  }
+
   function toggleHarnessMenu() {
     if (!els.harnessMenu) return;
     if (menuIsOpen(els.harnessMenu)) {
@@ -11162,16 +11218,15 @@
   // The folder picker. Signed in with Lizard: one menu with this computer (the OS dialog) and
   // the cloud's /workspace; the place picked is where the chat runs. Else the OS dialog.
   function requestFolder(chat) {
-    const pickLocal = () => post({ type: "pickFolder", id: chat.id, where: "local" }) || promptForFolder(chat, "local");
-    if (cloudOn()) {
+    // The place chip says where; this picks a folder there.
+    if (chat.where === "cloud" && globalThis.StudioCloudPanel) {
       return globalThis.StudioCloudPanel.pickFolder(chat, {
         apply: (path) => applyFolder(chat, path, "cloud"),
         manual: () => promptForFolder(chat, "cloud"),
-        local: localHelper ? { pick: pickLocal, recent: lastCwd, apply: (path) => applyFolder(chat, path, "local") } : null,
         anchor: els.folder,
       });
     }
-    return pickLocal();
+    return post({ type: "pickFolder", id: chat.id, where: "local" }) || promptForFolder(chat, "local");
   }
   // "Run this chat on this computer": the last folder used here, or the folder dialog.
   function moveChatHere(chat) {
@@ -11526,6 +11581,8 @@
     els.composerBox = root.querySelector(".composer-box");
     els.send = root.querySelector("#send-btn");
     els.folder = root.querySelector("#folder-btn");
+    els.place = root.querySelector("#place-btn");
+    els.placeMenu = root.querySelector("#place-menu");
     els.branch = root.querySelector("#branch-btn");
     els.branchMenu = root.querySelector("#branch-menu");
     els.harness = root.querySelector("#harness-btn");
@@ -11800,6 +11857,10 @@
     els.folder.addEventListener("click", () => {
       const chat = chats.get(activeId);
       if (chat) requestFolder(chat);
+    });
+    els.place.addEventListener("click", (e) => {
+      e.stopPropagation();
+      togglePlaceMenu();
     });
     els.branch.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -12112,6 +12173,12 @@
       <!-- Pre-chat setup chips: folder + git branch. Shown only while the
            active chat is empty; hidden once the conversation starts. -->
       <div id="chat-setup" class="chat-setup">
+        <!-- Where the chat runs: this computer's helper or the cloud sandbox. -->
+        <button id="place-btn" class="place-btn" title="Where this chat runs">
+          <span id="place-ic" class="place-ic" aria-hidden="true"></span>
+          <span class="place-label">This computer</span>
+        </button>
+        <div id="place-menu" class="place-menu branch-menu hidden"></div>
         <button id="folder-btn" class="folder-btn" title="Choose project folder">
           <span id="folder-ic" class="folder-ic"></span>
           <span class="folder-label">~</span>

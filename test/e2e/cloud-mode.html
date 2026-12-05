@@ -177,8 +177,8 @@
         // Chats on this computer and in the cloud in one list (cloud.js two-host port).
         if (cloudScenario.startsWith("mixed")) {
           const now = Date.now();
-          store.rkChatV2 = { activeId: cloudScenario === "mixedfolder" ? "n1" : "c1", lastHarness: "claude", lastCwd: "/Users/me/Desktop/landing", tabs: [
-            ...(cloudScenario === "mixedfolder" ? [{ id: "n1", title: "New chat", harness: "claude", cwd: "/Users/me/Desktop/landing" }] : []),
+          store.rkChatV2 = { activeId: ["mixedfolder", "mixedplace", "mixedchips"].includes(cloudScenario) ? "n1" : "c1", lastHarness: "claude", lastCwd: "/Users/me/Desktop/landing", tabs: [
+            ...(["mixedfolder", "mixedplace", "mixedchips"].includes(cloudScenario) ? [{ id: "n1", title: "New chat", harness: "claude", cwd: "/Users/me/Desktop/landing" }] : []),
             { id: "l1", title: "Fix the pricing table", harness: "claude", cwd: "/Users/me/Desktop/landing", sessionId: "s1", lastActivityAt: now - 4 * 60000 },
             { id: "c1", where: "cloud", title: "Nightly data import", harness: "claude", cwd: "/workspace/importer", sessionId: "s2", lastActivityAt: now - 20 * 60000 },
             { id: "l2", title: "Review the onboarding emails", harness: "codex", cwd: "/Users/me/Desktop/emails", sessionId: "s3", lastActivityAt: now - 3 * 3600000 },
@@ -273,6 +273,7 @@
           if (cloudScenario === "settings") { document.querySelector(".cloud-chip")?.click(); await new Promise((r) => setTimeout(r, 300)); }
           if (cloudScenario === "mixedlist") { document.querySelector("#menu-btn")?.click(); await new Promise((r) => setTimeout(r, 400)); }
           if (cloudScenario === "mixedfolder") { document.querySelector("#folder-btn")?.click(); await new Promise((r) => setTimeout(r, 400)); }
+          if (cloudScenario === "mixedplace") { document.querySelector("#place-btn")?.click(); await new Promise((r) => setTimeout(r, 600)); }
           document.title = "CLOUD " + cloudScenario + " errors:" + window.__test.errors.length + " " + (window.__test.errors[0] || "");
         }
         if (resumeRegression === "claude-question") {
