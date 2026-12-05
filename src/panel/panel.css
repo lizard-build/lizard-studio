@@ -1868,6 +1868,8 @@ body.chat-menu-docked .chat-menu-window { margin-left: 0; }
 .chat-menu-item:hover .chat-menu-rename,
 .chat-menu-item:focus-within .chat-menu-rename { display: inline-flex; }
 .chat-menu-rename:hover { color: var(--text-primary); background: rgba(255, 255, 255, 0.08); }
+/* Rename and close are one pair: closer together than the row's 8px gap. */
+.chat-menu-rename + .chat-menu-del { margin-left: -6px; }
 .chat-menu-item.editing { cursor: default; }
 .chat-menu-item.editing .chat-menu-rename { display: none; }
 .chat-menu-rename-input {
