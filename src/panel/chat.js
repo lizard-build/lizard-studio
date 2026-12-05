@@ -7045,6 +7045,12 @@
   }
 
   function post(obj) {
+    // A stale helper's `ready` arrives inside the restore snapshot. Its update request must reach
+    // the host anyway: swallowed here, the update never ran and every panel ended on "Update the
+    // helper by hand" (the helper sat on v41 while the extension wanted v42, 2026-12-05).
+    if (obj?.type === "selfUpdate" && !sharedRendering && port) {
+      try { port.postMessage(obj); return true; } catch (_) { return false; }
+    }
     if (sharedRendering || applyingSharedPrefs) return true;
     if (backgroundRestoring) return true;
     // The router picks a host by this field. Stamping it here rather than at
