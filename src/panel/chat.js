@@ -12005,7 +12005,6 @@
         globalThis.RKPanelStartup?.mark("saved-chats");
         loadPrefs(() => {
           globalThis.RKPanelStartup?.mark("render-chats");
-          globalThis.StudioCloudPanel?.mountChip(els.root, (tab) => { openSettings(); if (tab) { settingsTab = tab; renderSettings(); } });
           // The cloud can take a minute to set up or wake: show where it stands right away.
           if (!localHelper && cloudOn() && !hostReady) showOnboarding();
           if (!order.length) {
