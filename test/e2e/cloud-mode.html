@@ -164,7 +164,12 @@
         store.studioCloud = { mode: "cloud", sizes: { small: { label: "Small", cpus: 2, memoryGb: 4, perHour: 0.0162 }, medium: { label: "Medium", cpus: 4, memoryGb: 8, perHour: 0.0324 }, large: { label: "Large", cpus: 8, memoryGb: 16, perHour: 0.0648 }, big: { label: "Big", cpus: 16, memoryGb: 32, perHour: 0.1296 } }, defaultSize: "big" };
         if (cloudScenario !== "signedout") store.studioCloudAuth = { accessToken: "x" };
         if (["setup", "connected", "settings", "error"].includes(cloudScenario)) Object.assign(store.studioCloud, { size: "big", user: { username: "acme-dev" }, workspaceSlug: "lizard-studio", projectSlug: "lizard-studio", sandboxId: "calm-river-x1y2", idleMinutes: 30 });
-        if (cloudScenario === "trial") store.studioCloud.trial = true;
+        if (cloudScenario === "trial") Object.assign(store.studioCloud, { trial: true, defaultSize: "small", plan: { tier: "trial", label: "Pro trial", blocked: { medium: "Needs Pro", large: "Needs Pro", big: "Needs Pro" } } });
+        if (cloudScenario === "pick") store.studioCloud.plan = { tier: "enterprise", label: "Enterprise", blocked: {} };
+        if (cloudScenario === "noplan") Object.assign(store.studioCloud, { defaultSize: "small", plan: { tier: "trial", account: "none", label: "No plan", trialEligible: true, trialDays: 7, trialCreditCents: 500, priceCents: 1900, blocked: { medium: "Needs Pro", large: "Needs Pro", big: "Needs Pro" } } });
+        if (cloudScenario === "trialing") Object.assign(store.studioCloud, { trial: true, defaultSize: "small", plan: { tier: "trial", account: "trialing", label: "Pro trial", trialEndsAt: Date.now() + 5.5 * 86400000, blocked: { medium: "Needs Pro", large: "Needs Pro", big: "Needs Pro" } } });
+        if (cloudScenario === "pastdue") Object.assign(store.studioCloud, { plan: { tier: "pro", account: "pastDue", label: "Pro", blocked: {} } });
+        if (cloudScenario === "pickcap") Object.assign(store.studioCloud, { defaultSize: "large", plan: { tier: "pro", label: "Pro", blocked: { big: "Over 8 vCPU" } } });
         if (cloudScenario === "setup") chrome.__session.studioCloudStatus = { phase: "setup", steps: [{ name: "Workspace and project", value: "Lizard Studio", state: "done" }, { name: "Persistent volume", value: "50 GB", state: "done" }, { name: "Sandbox", value: "Big · us-east-1", state: "run" }, { name: "Studio host", value: "", state: "wait" }] };
         if (cloudScenario === "error") chrome.__session.studioCloudStatus = { phase: "error", message: "Lizard answered 402: add a card to start compute." };
         if (["connected", "settings"].includes(cloudScenario)) chrome.__session.studioCloudStatus = { phase: "connected" };

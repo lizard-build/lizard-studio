@@ -230,6 +230,11 @@
           readPlan().catch(() => {});
           throw new CloudError("This size needs Lizard Pro. Pick Small, or start Pro on lizard.build.", "NEEDS_PRO", e.status);
         }
+        // No plan, or a payment is due: the size picker offers the trial or the invoice.
+        if (e.status === 402) {
+          readPlan().catch(() => {});
+          throw new CloudError(e.message, "NEEDS_PLAN", e.status);
+        }
         if (e.code === "SANDBOX_SIZE_NOT_ALLOWED") {
           readPlan().catch(() => {});
           throw new CloudError(`${SIZES[size].label} can't start: ${e.message.replace(/\.$/, "")}. Pick another size.`, "SIZE_NOT_ALLOWED", e.status);
@@ -244,22 +249,55 @@
   // rules the platform's create applies): Enterprise has no tier limits, the trial runs only the
   // sizes in sizeLimits, other tiers cap one sandbox at maxSandboxCpus and all of them at vcpu.
   const TIER_LABELS = { trial: "Pro trial", pro: "Pro", pro_99: "Pro 5x", pro_499: "Pro 20x", topup: "Pay as you go", scale: "Pay as you go", enterprise: "Enterprise" };
-  function planFromLimits(view) {
-    const tier = String(view?.tier || "");
+  // `sub` is GET /api/billing/subscription (null when it could not be read): it says whether the
+  // account has a plan at all. A token from this OAuth app can read it but not open Checkout, so
+  // starting a trial or Pro happens on lizard.build (BILLING_URL) and Studio reads the plan again.
+  function planFromLimits(view, sub = null) {
+    let tier = String(view?.tier || "");
     const limits = view?.limits || null;
     const blocked = {};
+    const subPlan = String(sub?.plan || "");
+    const subStatus = String(sub?.status || "");
+    let account = "active";
+    if (tier === "enterprise" || subPlan === "enterprise") { account = "enterprise"; tier = "enterprise"; }
+    else if (sub && (sub.pastDue || subStatus === "past_due")) account = "pastDue";
+    else if (sub && (subPlan === "none" || (subPlan === "pro" && ["none", "canceled"].includes(subStatus)))) account = "none";
+    else if (subPlan === "pro" && subStatus === "trialing") account = "trialing";
     if (tier !== "enterprise") {
       for (const [id, z] of Object.entries(SIZES)) {
-        if (view?.sizeLimits && !(id in view.sizeLimits)) blocked[id] = "Not on the trial";
-        else if (limits?.maxSandboxCpus != null && z.cpus > limits.maxSandboxCpus) blocked[id] = `Over ${limits.maxSandboxCpus} vCPU per sandbox`;
-        else if (limits?.vcpu != null && z.cpus > limits.vcpu) blocked[id] = `Over ${limits.vcpu} vCPU in all`;
+        if (view?.sizeLimits && !(id in view.sizeLimits)) blocked[id] = "Needs Pro";
+        else if (limits?.maxSandboxCpus != null && z.cpus > limits.maxSandboxCpus) blocked[id] = `Over ${limits.maxSandboxCpus} vCPU`;
+        else if (limits?.vcpu != null && z.cpus > limits.vcpu) blocked[id] = `Over ${limits.vcpu} vCPU`;
       }
     }
-    return { tier, label: TIER_LABELS[tier] || "", blocked, at: Date.now() };
+    const proTier = sub?.tier || (subPlan === "pro" ? "pro" : "");
+    let label = TIER_LABELS[tier] || "";
+    if (account === "trialing") label = "Pro trial";
+    else if (account === "active" && subPlan === "pro" && TIER_LABELS[proTier]) label = TIER_LABELS[proTier];
+    else if (account === "none") label = "No plan";
+    const trial = sub?.trial || {};
+    return {
+      tier, label, blocked, account, at: Date.now(),
+      trialEligible: account === "none" && trial.eligible === true,
+      trialDays: Number(trial.days) || null,
+      trialCreditCents: Number(trial.creditCents) || null,
+      trialEndsAt: Number(trial.endsAt) || null,
+      priceCents: Number(sub?.priceCents) || null,
+      invoiceUrl: typeof sub?.openInvoiceUrl === "string" ? sub.openInvoiceUrl : null,
+    };
   }
   async function readPlan() {
-    const plan = planFromLimits(await api("GET", "/api/sandboxes/limits"));
-    await saveState({ plan, trial: plan.tier === "trial" });
+    const [view, sub] = await Promise.all([
+      api("GET", "/api/sandboxes/limits"),
+      api("GET", "/api/billing/subscription").catch(() => null),
+    ]);
+    const plan = planFromLimits(view, sub);
+    // An error saying the size is not on the plan goes once the plan allows that size (an older
+    // Studio called the platform's volume refusal "needs Pro", and it stayed on an Enterprise screen).
+    const stale = NEEDS_USER.has(state.error?.code) && state.size && !plan.blocked[state.size]
+      && !(state.error.code === "NEEDS_PLAN" && ["none", "pastDue"].includes(plan.account));
+    await saveState({ plan, trial: plan.tier === "trial", ...(stale ? { error: undefined } : {}) });
+    if (stale && status.phase === "chooseSize") setStatus({ phase: "chooseSize", trial: plan.tier === "trial" });
     return plan;
   }
   // The largest size the plan allows, for the picker's first choice.
@@ -269,7 +307,7 @@
   }
   // Errors the user has to act on (pick another size): a reconnect must not retry them, or each
   // panel reconnect starts another create that is refused again.
-  const NEEDS_USER = new Set(["NEEDS_PRO", "SIZE_NOT_ALLOWED"]);
+  const NEEDS_USER = new Set(["NEEDS_PRO", "SIZE_NOT_ALLOWED", "NEEDS_PLAN"]);
 
   async function waitRunning(id) {
     const until = Date.now() + 4 * 60 * 1000;
@@ -330,6 +368,11 @@
     await ready;
     if (!auth?.accessToken) { setStatus({ phase: "signedOut" }); throw new CloudError("Sign in with Lizard to use the cloud.", "SIGNED_OUT"); }
     if (!state.size) { setStatus({ phase: "chooseSize", trial: state.trial }); throw new CloudError("Pick a sandbox size.", "CHOOSE_SIZE"); }
+    // No plan or an unpaid invoice: nothing can start until it is sorted on lizard.build.
+    if (!state.sandboxId && ["none", "pastDue"].includes(state.plan?.account)) {
+      setStatus({ phase: "chooseSize", trial: state.trial });
+      throw new CloudError("Start a plan to create the sandbox.", "CHOOSE_SIZE");
+    }
     if (NEEDS_USER.has(state.error?.code)) {
       setStatus({ phase: "chooseSize", trial: state.trial, message: state.error.message });
       throw new CloudError(state.error.message, "CHOOSE_SIZE");
@@ -543,6 +586,9 @@
     await ready;
     try {
       switch (msg.action) {
+        case "refreshPlan":
+          await readPlan();
+          return { ok: true, state: publicState() };
         case "state":
           // The plan can change (a payment, Enterprise): read it again when it is old.
           if (auth?.accessToken && !(state.plan?.at > Date.now() - 5 * 60 * 1000)) { try { await readPlan(); } catch (_) {} }

@@ -23,6 +23,33 @@
     return state.trial && !TRIAL_SIZES.has(id) ? "Needs Lizard Pro" : "";
   };
   const planLabel = () => state.plan?.label || (state.trial ? "Pro trial" : "");
+  // Plans start on lizard.build: an OAuth app's token cannot open Checkout. `?start_pro=1` opens
+  // the dashboard's Start Pro dialog (the trial, or Pro when the trial was used).
+  const BILLING_URL = "https://lizard.build/profile/account-billing";
+  const usd = (cents) => "$" + (cents % 100 ? (cents / 100).toFixed(2) : String(cents / 100));
+  const daysLeft = (ms) => Math.max(0, Math.ceil((ms - Date.now()) / 86400000));
+  // After a plan link is opened, the plan is read again every few seconds (and when the panel
+  // comes back into view) until it changes, for up to 15 minutes.
+  let planWatch = null;
+  function watchPlan() {
+    clearInterval(planWatch);
+    const until = Date.now() + 15 * 60 * 1000;
+    const before = state.plan?.account;
+    const check = async () => {
+      if (Date.now() > until) { clearInterval(planWatch); planWatch = null; return; }
+      const r = await ask("refreshPlan");
+      if (r?.ok && r.state) { state = { ...state, ...r.state }; rerender(); }
+      if (state.plan?.account && state.plan.account !== before) { clearInterval(planWatch); planWatch = null; pickedSize = null; rerender(); }
+    };
+    planWatch = setInterval(check, 4000);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden && planWatch) check(); });
+  }
+  function openBilling(startPro) {
+    const url = startPro ? BILLING_URL + "?start_pro=1" : BILLING_URL;
+    try { chrome.tabs.create({ url }); } catch (_) { window.open(url, "_blank", "noopener"); }
+    watchPlan();
+    rerender();
+  }
 
   let state = {};
   let signedIn = false;
@@ -117,11 +144,12 @@
       if (locked) row.title = why;
       row.appendChild(h("span", "cloud-radio"));
       const main = h("span", "cloud-size-main");
-      const name = h("span", "cloud-size-name", sizeInfo(id).label || id);
-      if (locked) name.appendChild(h("span", "cloud-badge warn", "Not on your plan"));
-      else if (id === (state.defaultSize || "big")) name.appendChild(h("span", "cloud-badge", "Default"));
-      main.append(name, h("span", "cloud-size-spec", locked ? `${sizeSpec(id)} · ${why}` : sizeSpec(id)));
-      row.append(main, h("span", "cloud-size-price", price(id)));
+      main.append(h("span", "cloud-size-name", sizeInfo(id).label || id), h("span", "cloud-size-spec", sizeSpec(id)));
+      // A size the plan does not allow says why where its price would be.
+      const side = h("span", "cloud-size-price" + (locked ? " locked" : ""));
+      if (locked) side.insertAdjacentHTML("beforeend", I("lock", 12));
+      side.appendChild(document.createTextNode(locked ? why : price(id)));
+      row.append(main, side);
       row.addEventListener("click", () => onPick(id));
       list.appendChild(row);
     }
@@ -154,42 +182,65 @@
     if (!signedIn) {
       content.appendChild(card("Run Studio in the cloud", "A Lizard sandbox runs Claude Code for you. It still reads, clicks and types in this browser, and keeps working while your laptop sleeps."));
       errorLine();
-      actions.append(button("cloud-btn solid", "Sign in with Lizard", (e) => run("signIn", {}, e.currentTarget), CLOUD_SVG(16)), useLocal());
+      actions.append(button("cloud-btn", "Sign in with Lizard", (e) => run("signIn", {}, e.currentTarget), CLOUD_SVG(16)), useLocal());
       return;
     }
     if (!state.size || phase === "chooseSize") {
       const trial = !!state.trial;
       if (!pickedSize || blockedWhy(pickedSize)) pickedSize = state.size && !blockedWhy(state.size) && !status.message ? state.size : state.defaultSize || "big";
       if (blockedWhy(pickedSize)) pickedSize = SIZE_ORDER.find((id) => !blockedWhy(id)) || "small";
+      const p = state.plan || {};
+      const account = p.account || (trial ? "trialing" : "active");
       const plan = planLabel();
-      content.appendChild(card("Pick a sandbox size", trial
-        ? "Your trial runs Small. Medium, Large and Big come with Lizard Pro."
-        : plan === "Enterprise" ? "Your plan is Enterprise: every size is open. All your cloud chats share one sandbox."
-        : `${plan ? `Your plan is ${plan}. ` : ""}All your cloud chats share one sandbox. You pay only while it runs.`));
-      if (status.message && !lastError) content.appendChild(h("div", "cloud-note err", status.message));
-      content.appendChild(sizePicker(pickedSize, (id) => { pickedSize = id; renderOnboarding(); }));
-      content.appendChild(h("div", "cloud-hint", trial
-        ? "On the trial a sandbox lives up to 1 hour. Studio then starts a new one on the same disk, so your files stay."
-        : "Change it any time in Settings → Cloud."));
-      errorLine();
-      actions.append(button("cloud-btn solid", trial ? "Continue with Small" : "Create sandbox", (e) => run("chooseSize", { size: pickedSize }, e.currentTarget)), useLocal());
+      const noPlan = account === "none";
+      const unpaid = account === "pastDue";
+      content.appendChild(card(noPlan ? "Start your cloud" : "Pick a sandbox size", noPlan
+        ? "Cloud chats run in a sandbox on your Lizard account. It needs a plan first."
+        : "All cloud chats share one sandbox. You pay while it runs."));
+      const message = unpaid ? "Your last payment didn't go through. Pay the open invoice to start sandboxes."
+        : noPlan ? "" : lastError || status.message;
+      if (message) content.appendChild(h("div", "cloud-note err", message));
+      const picker = h("div", "cloud-size-block");
+      picker.appendChild(sizePicker(pickedSize, (id) => { pickedSize = id; renderOnboarding(); }));
+      // One quiet line under the list: the plan, and what to know about it.
+      const foot = h("div", "cloud-size-foot");
+      if (noPlan) {
+        foot.textContent = p.trialEligible
+          ? `Free ${p.trialDays || 7}-day Pro trial${p.trialCreditCents ? ` with ${usd(p.trialCreditCents)} in credits` : ""}. Small runs on the trial.`
+          : `Pro is ${usd(p.priceCents || 1900)}/month with the same amount in credits.`;
+      } else if (account === "trialing") {
+        foot.append(`Pro trial${p.trialEndsAt ? ` · ${daysLeft(p.trialEndsAt)} days left` : ""} · `);
+        foot.appendChild(button("cloud-inline-link", "Start Pro now", () => openBilling(true)));
+        foot.append(" for every size");
+      } else {
+        foot.textContent = `${plan ? plan + " plan · " : ""}change it later in Settings → Cloud`;
+      }
+      picker.appendChild(foot);
+      content.appendChild(picker);
+      if (planWatch) content.appendChild(h("div", "cloud-wait-line", "Finish on lizard.build. This screen updates by itself."));
+      const primary = noPlan
+        ? button("cloud-btn", p.trialEligible ? "Start free trial" : `Start Pro · ${usd(p.priceCents || 1900)}/month`, () => openBilling(true))
+        : unpaid
+          ? button("cloud-btn", "Pay the invoice", () => { if (p.invoiceUrl) { try { chrome.tabs.create({ url: p.invoiceUrl }); } catch (_) { window.open(p.invoiceUrl, "_blank", "noopener"); } watchPlan(); } else openBilling(false); })
+          : button("cloud-btn", `Create ${sizeInfo(pickedSize).label || "the"} sandbox`, (e) => run("chooseSize", { size: pickedSize }, e.currentTarget));
+      actions.append(primary, useLocal());
       return;
     }
     if (phase === "takenOver" || state.takenOver) {
       content.appendChild(card("Cloud chats are open elsewhere", "Another browser window took over your cloud sandbox. Take it back to continue here."));
-      actions.append(button("cloud-btn solid", "Take back", (e) => run("takeBack", {}, e.currentTarget)), useLocal());
+      actions.append(button("cloud-btn", "Take back", (e) => run("takeBack", {}, e.currentTarget)), useLocal());
       return;
     }
     if (phase === "error" || state.error) {
       const msg = status.message || state.error?.message || "The cloud did not start.";
       content.appendChild(card("Can't reach your cloud", msg));
       errorLine();
-      actions.append(button("cloud-btn solid", "Try again", (e) => run("retry", {}, e.currentTarget)), useLocal());
+      actions.append(button("cloud-btn", "Try again", (e) => run("retry", {}, e.currentTarget)), useLocal());
       return;
     }
     if (phase === "paused") {
       content.appendChild(card("Sandbox paused", "It wakes when you open a chat. You pay only for its disk while it sleeps."));
-      actions.append(button("cloud-btn solid", "Wake", (e) => run("retry", {}, e.currentTarget)), useLocal());
+      actions.append(button("cloud-btn", "Wake", (e) => run("retry", {}, e.currentTarget)), useLocal());
       return;
     }
     if (phase === "setup" && Array.isArray(status.steps)) {
@@ -287,7 +338,7 @@
       const s = section("Cloud");
       s.appendChild(h("p", "cloud-sub", "Run Studio's agent in a Lizard sandbox instead of on this computer. It still reads, clicks and types in this browser, and keeps working while your laptop sleeps. Sign in or sign up with Lizard; Studio sets up the rest."));
       const row = h("div", "cloud-actions");
-      row.appendChild(button("cloud-btn small solid", "Sign in with Lizard", (e) => run("signIn", {}, e.currentTarget), CLOUD_SVG(14)));
+      row.appendChild(button("cloud-btn small", "Sign in with Lizard", (e) => run("signIn", {}, e.currentTarget), CLOUD_SVG(14)));
       s.appendChild(row);
       return;
     }
