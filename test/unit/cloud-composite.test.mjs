@@ -149,3 +149,15 @@ test("a cloud that drops before restoring releases this computer's restore", asy
   clouds[0].drop("needs a size");
   assert.ok(got.some((m) => m.type === "daemonRestoreDone" && m.where === "local"));
 });
+
+test("an answer to a request during the cloud's restore is not taken for a replay", async () => {
+  const { local, port, clouds, got } = await open();
+  local.receive({ type: "ready", version: 43 });
+  port.postMessage({ type: "loadTranscript", id: "c", where: "cloud", paged: true, requestId: "r1" });
+  clouds[0].receive({ type: "daemonSnapshot", sessions: [] });
+  clouds[0].receive({ type: "transcript", id: "c", requestId: "r1", paged: true, events: [], done: true });
+  clouds[0].receive({ type: "event", id: "c", data: { type: "assistant" } });
+  const page = got.find((m) => m.type === "transcript");
+  assert.equal(page.replaying, undefined);
+  assert.equal(got.find((m) => m.type === "event").replaying, true);
+});

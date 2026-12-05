@@ -598,6 +598,8 @@
   // wake a sleeping sandbox for nothing. The helper on this computer behaves as before: if it
   // goes away after it was up (an update restarts it), the whole port closes and panels reconnect.
   const HOST_LEVEL = new Set(["ready", "agentReady", "models", "planUsage", "agentExit"]);
+  // Never in the router's replay (router.mjs journals everything else).
+  const NOT_REPLAYED = new Set(["daemonSnapshot", "browser", "transcript", "transcriptPart"]);
   const composites = new Set();
   function cloudChatIds() {
     return new Promise((resolve) => chrome.storage.local.get(["rkChatV2"], (d) => {
@@ -655,7 +657,10 @@
           else emit({ type: "cloudRestoreDone", where: "cloud" });
           return;
         }
-        if (cloudReplaying && msg.type !== "daemonSnapshot") msg.replaying = true;
+        // Only what the router replays from its journal is a replay. Answers to requests (a
+        // history page, a browser call, files) are never replayed: marked, they were dropped
+        // and a chat opened right after the cloud connected sat on "Loading messages…".
+        if (cloudReplaying && !NOT_REPLAYED.has(msg.type) && msg.requestId == null && msg.reqId == null) msg.replaying = true;
         // This computer's helper speaks for the host while it is here.
         if (HOST_LEVEL.has(msg.type) && !localGone && msg.type !== "agentExit") return;
       } else if (msg.type === "ready") localUp = true;
