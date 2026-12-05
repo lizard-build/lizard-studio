@@ -66,6 +66,16 @@ const STYLES = {
     .a2ui-date-time-input { ${FIELD} }
     .a2ui-date-time-input:focus { border-color: rgba(255, 255, 255, 0.16); }
     .a2ui-date-time-inputs { gap: 8px; }`,
+  // Pictures (charts too) fit the block: never wider than it, never taller than 360px, ratio
+  // kept, so a wide panel does not blow a chart up to full screen and a narrow one still shrinks it.
+  Image: `
+    :host { display: block; min-width: 0; max-width: 100%; }
+    .a2ui-image:not(.a2ui-image-icon):not(.a2ui-image-avatar) {
+      max-width: 100%; max-height: var(--lz-image-max-height, 360px); width: auto; height: auto; object-fit: contain;
+    }
+    .a2ui-image.a2ui-image-header { width: 100%; height: 160px; max-height: 160px; object-fit: cover; }`,
+  Video: `
+    video, .a2ui-video { max-width: 100%; max-height: var(--lz-image-max-height, 360px); border-radius: 8px; }`,
   Icon: `
     :host { display: inline-flex; flex: 0 0 auto; color: var(--text-secondary, #858b94); }
     .lz-icon { width: var(--a2ui-icon-size, 20px); height: var(--a2ui-icon-size, 20px); fill: currentColor; display: block; }

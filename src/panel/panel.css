@@ -4939,6 +4939,8 @@ button.model-item:focus-visible, button.mode-item:focus-visible, button.branch-i
    themselves inside their shadow roots (scripts/a2ui-entry.js); these set the shared scale:
    Body 14/20 and 12px for the small tokens, 4/8/12/16/24px spacing, Studio's font. */
 .a2ui-block {
+  /* Readable in a wide tab: at most 640px across; in the side panel it is the column's width. */
+  max-width: 640px; box-sizing: border-box;
   margin: 8px 0; padding: 16px; border-radius: 12px;
   background: var(--bg-secondary); border: 1px solid var(--border-primary);
   color: var(--text-primary);
@@ -4967,6 +4969,9 @@ button.model-item:focus-visible, button.mode-item:focus-visible, button.branch-i
   --a2ui-image-border-radius: 8px; --a2ui-icon-size: 20px;
   accent-color: #10b981;
 }
+.a2ui-block { min-width: 0; }
+.a2ui-body, .a2ui-root, .a2ui-root > a2ui-surface { min-width: 0; max-width: 100%; }
+.a2ui-root > a2ui-surface { display: block; }
 .a2ui-pending, .a2ui-loading { display: flex; align-items: center; gap: 8px; color: var(--text-secondary); font-size: 12px; }
 .a2ui-loading { padding: 2px 0; }
 .a2ui-spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid rgba(16, 185, 129, 0.25); border-top-color: #10b981; animation: cloud-spin 0.9s linear infinite; flex: 0 0 auto; }
