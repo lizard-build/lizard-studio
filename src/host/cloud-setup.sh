@@ -38,9 +38,59 @@ keep() { # keep <path under $HOME> dir|file
   rm -f "$home"
   ln -s "$vol" "$home"
 }
-for d in .claude .codex .ssh .config/gh .npm; do keep "$d" dir; done
-for f in .claude.json .gitconfig .bash_history; do keep "$f" file; done
+# What an agent sets up from a chat lives here, so a replaced sandbox keeps it: Claude Code's
+# CLAUDE.md, settings (hooks, plugins), skills and user MCP servers (~/.claude, ~/.claude.json),
+# Codex, tools' config (~/.config: gh and the rest), pip --user / uv / pipx tools (~/.local) and
+# npm's settings (~/.npmrc). The template keeps its own programs outside these (claude is in
+# /usr/local/bin), so nothing here pins an old agent.
+for d in .claude .codex .ssh .config .local .npm; do keep "$d" dir; done
+for f in .claude.json .gitconfig .bash_history .npmrc; do keep "$f" file; done
 chmod 700 "$S/home/.ssh" 2>/dev/null || true
+
+# npm install -g lands on the volume too (MCP servers, CLIs), found after the template's own
+# programs on PATH, so a newer template still wins for what it ships.
+mkdir -p "$S/global/bin" "$HOME/.local/bin"
+if command -v npm >/dev/null 2>&1 && [ "$(npm config get prefix 2>/dev/null)" != "$S/global" ]; then
+  npm config set prefix "$S/global" >/dev/null 2>&1 || true
+fi
+cat > /etc/profile.d/lizard-studio.sh <<PROFILE
+case ":\$PATH:" in *":$S/global/bin:"*) ;; *) PATH="\$PATH:$S/global/bin:\$HOME/.local/bin" ;; esac
+export PATH
+PROFILE
+
+# apt install: the packages added on top of this template are recorded after every install,
+# and a new sandbox installs them again (below).
+if command -v apt-mark >/dev/null 2>&1; then
+  [ -f /var/lib/.studio-apt-base ] || apt-mark showmanual 2>/dev/null | sort -u > /var/lib/.studio-apt-base
+  cat > /usr/local/sbin/studio-apt-record <<RECORD
+#!/bin/sh
+apt-mark showmanual 2>/dev/null | sort -u | comm -13 /var/lib/.studio-apt-base - >> "$S/apt-packages" 2>/dev/null
+sort -u -o "$S/apt-packages" "$S/apt-packages" 2>/dev/null
+exit 0
+RECORD
+  chmod 755 /usr/local/sbin/studio-apt-record
+  echo 'DPkg::Post-Invoke { "/usr/local/sbin/studio-apt-record || true"; };' > /etc/apt/apt.conf.d/99-lizard-studio
+fi
+
+# Tell the agents what survives a new sandbox (Claude Code reads this as managed memory; the
+# user's own ~/.claude/CLAUDE.md is untouched).
+mkdir -p /etc/claude-code
+cat > /etc/claude-code/CLAUDE.md <<'NOTE'
+# Lizard Studio cloud sandbox
+
+This machine is the user's Lizard Studio cloud sandbox. It can be replaced (a new size, a crash,
+a long pause), and only these survive, on the persistent volume:
+
+- everything in /workspace (put projects there);
+- ~/.claude, ~/.claude.json (CLAUDE.md, settings, hooks, plugins, skills, MCP servers),
+  ~/.codex, ~/.config, ~/.local, ~/.ssh, ~/.npmrc, ~/.gitconfig;
+- `npm install -g` packages (npm's prefix is on the volume);
+- packages added with `apt-get install` (recorded and installed again on a new sandbox).
+
+When the user asks you to set something up for good (an MCP server, a hook, a CLI, memory),
+put it in one of these places. Anything else, such as files in /tmp, /opt or /usr/local, or
+services you started, is gone after a replacement.
+NOTE
 
 # Claude Code: skip the first-run screens and trust /workspace; this machine is the sandbox.
 node -e '

@@ -9379,7 +9379,7 @@
       title: "CLAUDE.md",
       label: "CLAUDE.md",
       format: "text",
-      blurb: "Project memory prepended to every session.",
+      blurb: "Memory prepended to every session.",
       project: "<project>/CLAUDE.md",
       user: "~/.claude/CLAUDE.md",
       placeholder: "# Notes\n\nGuidance Claude should always follow in this project…",
@@ -9738,7 +9738,12 @@
     const fail = (error) => finishConfigRequest({ type, requestId, ok: false, error });
     request.timer = setTimeout(() => fail("The host didn't reply. Try again."), 30000);
     const { agent, key, scope, cwd, id } = editor;
-    if (!post({ type, requestId, id, agent, key, scope, cwd, content: request.content })) {
+    // "cloud": the same user-level file in the cloud sandbox (kept on its volume). Sent with no
+    // chat id, so it routes by `where` alone and the active chat stays where it runs.
+    const msg = scope === "cloud"
+      ? { type, requestId, agent, key, scope: "user", where: "cloud", content: request.content }
+      : { type, requestId, id, agent, key, scope, cwd, content: request.content };
+    if (!post(msg)) {
       fail(type === "configRead" ? "Host disconnected — can't read the file." : "Host disconnected — not saved.");
     }
   }
@@ -9782,7 +9787,7 @@
 
   function loadConfig(agent, key, scope) {
     const cwd = activeCwd();
-    const cacheKey = JSON.stringify([agent, key, scope, scope === "user" ? null : cwd]);
+    const cacheKey = JSON.stringify([agent, key, scope, scope === "project" ? cwd : null]);
     const cached = cfgEditors.get(cacheKey);
     if (cached && (cached.loading || cached.saving || cached.content !== cached.original)) {
       cfgEdit = cached;
@@ -9821,7 +9826,7 @@
           cfgEdit = null;
           renderSettings();
         } else {
-          loadConfig(agent, k, km.userOnly ? "user" : (cfgEdit && cfgEdit.scope) || "project");
+          loadConfig(agent, k, km.userOnly ? "user" : (cfgEdit && cfgEdit.scope) || "user");
         }
       });
       files.appendChild(b);
@@ -9840,18 +9845,18 @@
     // loadConfig() re-renders (repainting this whole section) once the request
     // is in flight, so there's nothing to append here yet.
     if (!cfgEdit || cfgEdit.key !== cfgKey || cfgEdit.agent !== agent) {
-      loadConfig(agent, cfgKey, meta.userOnly ? "user" : "project");
+      loadConfig(agent, cfgKey, meta.userOnly ? "user" : "user");
       return;
     }
 
     sec.appendChild(el("div", "settings-blurb", meta.blurb));
 
-    // Project / User scope toggle — unless there is only one place this file
-    // can live, in which case offering the choice would be a lie.
-    if (!meta.userOnly) {
+    // Cloud / User: the user-level file in the cloud sandbox or on this computer. Cloud shows
+    // once signed in with Lizard (its file is read through the cloud's host).
+    if (!meta.userOnly && cloudOn()) {
       const toggle = el("div", "settings-scope");
-      for (const sc of ["project", "user"]) {
-        const b = el("button", "settings-scope-btn" + (cfgEdit.scope === sc ? " active" : ""), sc === "project" ? "Project" : "User");
+      for (const sc of ["cloud", "user"]) {
+        const b = el("button", "settings-scope-btn" + (cfgEdit.scope === sc ? " active" : ""), sc === "cloud" ? "Cloud" : "User");
         b.addEventListener("click", () => {
           if (cfgEdit.scope !== sc) loadConfig(agent, cfgKey, sc);
         });
@@ -9859,7 +9864,8 @@
       }
       sec.appendChild(toggle);
     }
-    sec.appendChild(el("div", "settings-path", cfgEdit.scope === "project" ? meta.project : meta.user));
+    sec.appendChild(el("div", "settings-path", cfgEdit.scope === "project" ? meta.project
+      : cfgEdit.scope === "cloud" ? meta.user + " in the cloud sandbox" : meta.user));
     // These files are read at session start, not mid-turn.
     sec.appendChild(el("div", "settings-note", "Applies to new or restarted chats."));
 
