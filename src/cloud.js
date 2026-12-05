@@ -685,7 +685,8 @@
         if (msg.type === "cloudConnect") { if (!cloud) startCloud(); return; }
         if (msg.id != null) {
           const host = msg.where || where.get(msg.id) || "local";
-          where.set(msg.id, host);
+          // A chat changes place only when it starts there; any other message just goes.
+          if (!where.has(msg.id) || msg.type === "start" || msg.type === "restartSession") where.set(msg.id, host);
           return toHost(host, msg);
         }
         return toHost(msg.where || (localGone ? "cloud" : "local"), msg);

@@ -9740,9 +9740,13 @@
     const { agent, key, scope, cwd, id } = editor;
     // "cloud": the same user-level file in the cloud sandbox (kept on its volume). Sent with no
     // chat id, so it routes by `where` alone and the active chat stays where it runs.
+    // "user": this computer's file, whatever the active chat's place (a cloud chat must not
+    // turn User into the cloud's file).
     const msg = scope === "cloud"
       ? { type, requestId, agent, key, scope: "user", where: "cloud", content: request.content }
-      : { type, requestId, id, agent, key, scope, cwd, content: request.content };
+      : scope === "user"
+        ? { type, requestId, agent, key, scope: "user", where: "local", content: request.content }
+        : { type, requestId, id, agent, key, scope, cwd, content: request.content };
     if (!post(msg)) {
       fail(type === "configRead" ? "Host disconnected — can't read the file." : "Host disconnected — not saved.");
     }
