@@ -321,13 +321,31 @@
     gate.appendChild(box);
     stack.appendChild(gate);
     let current = null;
+    // Connecting and reconnecting usually take a moment: the screen waits QUIET_MS before it
+    // covers the chat, so a short blip goes unseen. Waking, errors and anything the user must
+    // act on (a size, a plan, sign-in) show at once.
+    const QUIET_MS = 4000;
+    let quietSince = 0, quietTimer = 0;
     const paint = () => {
       const chat = current;
-      const show = !!chat && chat.where === "cloud" && (!signedIn || cloudPhase() !== "connected");
+      const phase = cloudPhase();
+      let show = !!chat && chat.where === "cloud" && (!signedIn || phase !== "connected");
+      // Every connect passes through "setup" (it checks the sandbox step by step), even when the
+      // sandbox is already up; real setup takes longer than QUIET_MS and still shows.
+      const quiet = signedIn && ["", "idle", "connecting", "reconnecting", "setup"].includes(phase);
+      // An idle cloud (nothing asked for it yet) is asked to connect, shown or not.
+      if (chat && chat.where === "cloud" && signedIn && ["", "idle"].includes(phase)) wake();
+      if (show && quiet) {
+        if (!quietSince) quietSince = Date.now();
+        const left = QUIET_MS - (Date.now() - quietSince);
+        if (left > 0) {
+          show = false;
+          clearTimeout(quietTimer);
+          quietTimer = setTimeout(paint, left + 50);
+        }
+      } else quietSince = 0;
       gate.classList.toggle("hidden", !show);
       if (!show) return;
-      // An idle cloud (nothing asked for it yet) is asked to connect; its screens follow.
-      if (signedIn && ["", "idle"].includes(cloudPhase())) wake();
       drawCloud(box, onLocal && canLocal() ? { label: "Run this chat on this computer", onClick: () => onLocal(chat) } : null);
     };
     views.add(paint);

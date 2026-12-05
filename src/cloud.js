@@ -512,6 +512,7 @@
         socket.send(JSON.stringify({ type: "cloudConfig", idleMinutes: idleMinutes() }));
         // WebSocket traffic keeps an MV3 worker alive (Chrome 116+).
         ping = setInterval(() => { try { socket.send('{"type":"cloudPing"}'); } catch (_) {} }, PING_MS);
+        transientFails = 0;
         setStatus({ phase: "connected", size: state.size, sandboxId: state.sandboxId });
         resolve();
       };
@@ -547,7 +548,13 @@
           await open(url);
         }
       } catch (e) {
-        if (!["SIGNED_OUT", "CHOOSE_SIZE", "TAKEN_OVER"].includes(e.code)) {
+        // A network blip (a request that never got an answer, a bridge that did not take the
+        // connection, a 502/503/504) is retried quietly; only one that keeps happening is an
+        // error the user sees. A few seconds without Lizard must not paint "Can't reach your cloud".
+        const transient = TRANSIENT.has(e.code) || [502, 503, 504].includes(e.status);
+        if (transient && ++transientFails < 4) {
+          setStatus({ phase: "reconnecting", code: e.code || "", message: e.message || String(e) });
+        } else if (!["SIGNED_OUT", "CHOOSE_SIZE", "TAKEN_OVER"].includes(e.code)) {
           setStatus({ phase: NEEDS_USER.has(e.code) ? "chooseSize" : "error", code: e.code || "", message: e.message || String(e) });
           saveState({ error: { message: e.message || String(e), code: e.code || "", at: Date.now() } });
         }
@@ -557,6 +564,9 @@
     return port;
   }
   const idleMinutes = () => (Number.isFinite(state.idleMinutes) ? state.idleMinutes : 30);
+  // Failures worth retrying without telling the user (cloudPort), and how many in a row so far.
+  const TRANSIENT = new Set(["NETWORK", "BRIDGE_UNREACHABLE"]);
+  let transientFails = 0;
 
   // ---- both hosts behind one port ------------------------------------------------------
   //
