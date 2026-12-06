@@ -20,6 +20,9 @@
   const BRIDGE_PORT = 8789;
   const LIFETIME_MS = 2 * 3600 * 1000;
   const PING_MS = 20000;
+  // A bridge takes the WebSocket in well under a second. Left alone, Chrome waits 4 minutes for a
+  // handshake nobody answers (a sandbox asleep or waking, a laptop just back on the network).
+  const OPEN_MS = 15000;
   const HOST_PKG = "@lizard-build/lizard-studio-host";
   const STATE_KEY = "studioCloud";
   const AUTH_KEY = "studioCloudAuth";
@@ -567,6 +570,11 @@
     const open = (url) => new Promise((resolve, reject) => {
       const socket = new WebSocket(url);
       let opened = false, pongs = false, lastPong = 0;
+      // No answer in time: drop this try, and the cloud sets the bridge up again and retries.
+      const late = setTimeout(() => {
+        try { socket.close(); } catch (_) {}
+        reject(new CloudError("Can't reach the Studio bridge.", "BRIDGE_UNREACHABLE"));
+      }, OPEN_MS);
       // A connection that went quiet for good: close it without waiting for a close handshake
       // that may never come, and reconnect as after any drop.
       const lost = (reason) => {
@@ -577,6 +585,7 @@
         fail(reason);
       };
       socket.onopen = () => {
+        clearTimeout(late);
         opened = true;
         if (closed) { socket.close(1000); return; }
         ws = socket;
@@ -606,6 +615,7 @@
       };
       socket.onerror = () => {};
       socket.onclose = (ev) => {
+        clearTimeout(late);
         if (!opened) { reject(new CloudError("Can't reach the Studio bridge.", "BRIDGE_UNREACHABLE")); return; }
         if (ev.code === 4009) {
           saveState({ takenOver: Date.now() });
@@ -990,6 +1000,6 @@
   globalThis.StudioCloud = {
     ready, isCloud, storeKey, browserAllowed, connectHost, reconnectCloud, handle, finishedWhileAway, seen, SIZES,
     // For tests in Node and the e2e harness.
-    _test: { ensure, api, saveState, saveAuth, planFromLimits, bestSize, compositePort, setStatus, get state() { return state; } },
+    _test: { ensure, api, cloudPort, saveState, saveAuth, planFromLimits, bestSize, compositePort, setStatus, get state() { return state; } },
   };
 })();
