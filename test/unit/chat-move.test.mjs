@@ -233,6 +233,38 @@ test("a folder over the limit is refused before anything is packed", async (t) =
   assert.equal(result.error, "The folder is over 5 GB, too big to move.", "no word of git outside a repository");
 });
 
+test("a chat in the home Desktop over the limit moves alone, into an empty folder", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "studio-move-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const desktop = join(dir, "Desktop");
+  mkdirSync(desktop);
+  writeFileSync(join(desktop, "huge.bin"), "");
+  truncateSync(join(desktop, "huge.bin"), 6 * 1024 ** 3); // sparse: no disk used
+  writeFileSync(join(desktop, "note.md"), "stays here\n");
+  const transcript = join(dir, "s.jsonl");
+  writeFileSync(transcript, line({ type: "user", cwd: desktop }) + "\n");
+  const { result, archive } = await pack(dir, transcript, { agent: "claude", sessionId: "11111111-2222-3333-4444-555555555555", cwd: desktop });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.folderLeft, true);
+  assert.equal(result.files, 1, "only the session file is packed");
+  const file = join(dir, "a.tar.gz");
+  writeFileSync(file, archive);
+  const names = execFileSync("tar", ["-tzf", file], { encoding: "utf8" }).trim().split("\n");
+  assert.deepEqual(names.sort(), ["session/11111111-2222-3333-4444-555555555555.jsonl", "studio-move.json"]);
+  const manifest = JSON.parse(execFileSync("tar", ["-xzOf", file, "studio-move.json"], { encoding: "utf8" }));
+  assert.equal(manifest.name, "Desktop");
+  assert.equal(manifest.folderLeft, true);
+  // A project folder of the same size still refuses: only general folders move the chat alone.
+  const project = join(dir, "Desktop", "film");
+  mkdirSync(project);
+  rmSync(join(desktop, "huge.bin"));
+  writeFileSync(join(project, "huge.bin"), "");
+  truncateSync(join(project, "huge.bin"), 6 * 1024 ** 3);
+  const refused = await pack(dir, transcript, { agent: "claude", sessionId: "11111111-2222-3333-4444-555555555555", cwd: project });
+  assert.equal(refused.result.ok, false);
+  assert.match(refused.result.error, /too big to move/);
+});
+
 test("a move cancelled while it packs stops and leaves no archive behind", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "studio-move-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

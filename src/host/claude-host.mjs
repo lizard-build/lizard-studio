@@ -2688,7 +2688,9 @@ function moveBudget(job, git) {
       this.files++;
       this.bytes += st.size;
       if (this.bytes > MOVE_MAX_BYTES) {
-        throw new Error(`The folder is over ${MOVE_MAX_BYTES / 1024 ** 3} GB${git ? " without its git-ignored files" : ""}, too big to move.`);
+        const e = new Error(`The folder is over ${MOVE_MAX_BYTES / 1024 ** 3} GB${git ? " without its git-ignored files" : ""}, too big to move.`);
+        e.tooBig = true;
+        throw e;
       }
       if (Date.now() - this.told > 1000) { this.told = Date.now(); job.progress({ phase: "count", files: this.files, bytes: this.bytes }); }
     },
@@ -2706,6 +2708,14 @@ async function moveWalk(abs, rel, out, budget, skip) {
     if (skip && MOVE_SKIP.has(name)) continue;
     await moveWalk(join(abs, name), rel + "/" + name, out, budget, skip);
   }
+}
+
+// The home folder and its Desktop, Documents and Downloads: places a chat starts in, not projects.
+async function moveGeneralFolder(cwd) {
+  const real = await realpathAsync(cwd).catch(() => null);
+  if (!real) return false;
+  const home = await realpathAsync(homedir()).catch(() => homedir());
+  return [home, ...["Desktop", "Documents", "Downloads"].map((n) => join(home, n))].includes(real);
 }
 
 async function moveProjectFiles(cwd, job) {
@@ -2880,7 +2890,18 @@ async function exportChat(msg) {
     const cwd = msg.cwd;
     if (typeof cwd !== "string" || !isAbsolute(cwd) || !existsSync(cwd)) throw new Error("The chat's folder isn't on this computer any more.");
     reply({ phase: "count", files: 0, bytes: 0 });
-    const project = await moveProjectFiles(cwd, job);
+    let project, folderLeft = false;
+    try {
+      project = await moveProjectFiles(cwd, job);
+    } catch (e) {
+      // A chat started in the home folder, Desktop, Documents or Downloads is a chat, not a
+      // project: when that folder is over the limit, only the chat moves and the cloud gets an
+      // empty folder of the same name. A real project over the limit still refuses to move.
+      if (job.cancelled || !e?.tooBig || !(await moveGeneralFolder(cwd))) throw e;
+      project = { root: await realpathAsync(cwd), cwdRel: "", git: false, entries: [], budget: moveBudget(job, false) };
+      folderLeft = true;
+      log("move: folder over the limit, moving the chat only", cwd);
+    }
     const session = await moveSessionFiles(msg.agent, msg.sessionId, cwd, project.budget);
     if (!session) throw new Error("This chat's saved history isn't on this computer.");
     // The folders the session's `cwd` fields can name: as the chat saw it, and resolved.
@@ -2888,7 +2909,7 @@ async function exportChat(msg) {
     const seen = cwd.replace(/[\\/]+$/, "");
     const roots = [...new Set([tail && seen.endsWith(tail) ? seen.slice(0, -tail.length) : tail ? null : seen, project.root].filter(Boolean))];
     const manifest = { v: 1, agent: session.kind, sessionId: msg.sessionId, name: basename(project.root),
-      cwdRel: project.cwdRel, roots, git: project.git, session: { kind: session.kind, path: session.path } };
+      cwdRel: project.cwdRel, roots, git: project.git, folderLeft, session: { kind: session.kind, path: session.path } };
     mkdirSync(MOVE_DIR, { recursive: true, mode: 0o700 });
     job.file = join(MOVE_DIR, randomBytes(8).toString("hex") + ".tar.gz");
     reply({ phase: "pack", files: 0, bytes: 0, total: project.budget.bytes });
@@ -2901,7 +2922,7 @@ async function exportChat(msg) {
     job.size = size;
     moveKeep(requestId, job);
     log("move: packed", project.budget.files, "files,", project.budget.bytes, "bytes ->", size, "bytes");
-    reply({ done: true, ok: true, size, files: project.budget.files, bytes: project.budget.bytes, name: manifest.name, git: project.git });
+    reply({ done: true, ok: true, size, files: project.budget.files, bytes: project.budget.bytes, name: manifest.name, git: project.git, folderLeft });
   } catch (e) {
     log("move: pack failed", e?.message);
     dropChatExport(requestId);
