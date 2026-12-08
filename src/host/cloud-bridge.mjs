@@ -35,7 +35,9 @@ import net from "node:net";
 // 3: answers cloudStats with the sandbox's CPU, memory and disk (the panel's usage popover).
 // 4: takes a chat moved in from the user's computer (cloudUploadStart/Part, cloudMoveIn).
 // 5: takes moved chats up to 6 GB packed (5 GB of files, which footage hardly shrinks).
-export const BRIDGE_VERSION = 5;
+// 6: knows the Lizard Studio Mac app (cloudHello client "mac"); answers its `mac_*` ops itself
+//    when the browser holds the bridge instead.
+export const BRIDGE_VERSION = 6;
 const PORT = Number(process.env.LIZARD_STUDIO_BRIDGE_PORT || 8789);
 const HOST_DIR = process.env.LIZARD_STUDIO_HOST_DIR || dirname(fileURLToPath(import.meta.url));
 const STUDIO_DIR = process.env.LIZARD_STUDIO_CLOUD_DIR || (existsSync("/workspace") ? "/workspace/.studio" : join(homedir(), ".lizard-studio-cloud"));
@@ -320,6 +322,11 @@ function fromDaemon(text) {
     if (msg.type === "browser" && typeof msg.bid === "number" && !(peer && peer.attached)) {
       toDaemon(JSON.stringify({ type: "browserResult", bid: msg.bid, ok: false,
         error: "Browser disconnected: the user's browser is not connected to Lizard Studio right now (the laptop may be asleep). Continue with work that does not need the browser and say what you could not check." }));
+      return;
+    }
+    if (msg.type === "browser" && typeof msg.bid === "number" && String(msg.op).startsWith("mac_") && peer.client !== "mac") {
+      toDaemon(JSON.stringify({ type: "browserResult", bid: msg.bid, ok: false,
+        error: "The user's Mac is not connected: the Mac tools work only while the Lizard Studio Mac app holds the cloud (now the browser extension does). Continue without the Mac and say what you could not do." }));
       return;
     }
     if (msg.type === "daemonSnapshot") snapshotsSeen++;
@@ -704,9 +711,9 @@ let peer = null;
 function openPeer(ws) {
   if (peer) {
     log("taken over by a newer connection");
-    peer.close(4009, "Lizard Studio opened in another browser window");
+    peer.close(4009, peer.client === "mac" ? "Lizard Studio opened in a browser" : "Lizard Studio opened in another browser window");
   }
-  const p = { ws, attached: false, waitFor: Infinity, pending: [], get open() { return ws.open; },
+  const p = { ws, attached: false, client: "", waitFor: Infinity, pending: [], get open() { return ws.open; },
     send: (t) => ws.send(t), close: (code, why) => ws.close(code, why) };
   peer = p;
   lastActivityAt = Date.now();
@@ -718,6 +725,8 @@ function openPeer(ws) {
     switch (msg.type) {
       case "cloudPing": p.send(JSON.stringify({ type: "cloudPong", at: Date.now() })); return;
       case "cloudHello":
+        // The Mac app says so; the extension sends no client.
+        if (msg.client === "mac") p.client = "mac";
         p.send(JSON.stringify({ type: "cloudHello", bridgeVersion: BRIDGE_VERSION, sandboxId: config().sandboxId,
           idleMinutes: config().idleMinutes, chats: chatsView(), now: Date.now() }));
         return;

@@ -19,7 +19,7 @@ async function relay() {
     stdin: new EventEmitter(), stdout: { write: (line) => output.push(JSON.parse(line)) }, exit: () => {} };
   proc.stdin.setEncoding = () => {};
   // No sibling modules: legacy self-updaters copy only the known relay file.
-  const imports = { "node:net": { default: { connect: () => sock } }, "node:fs": { readFileSync() {}, statSync() {} }, "node:path": path };
+  const imports = { "node:net": { default: { connect: () => sock } }, "node:fs": { mkdirSync() {}, readFileSync() {}, statSync() {}, writeFileSync() {} }, "node:path": path };
   const context = createContext({ process: proc, console, Buffer, URL,
     setTimeout: (fn, ms) => { const t = { fn, ms }; timers.add(t); return t; }, clearTimeout: (t) => timers.delete(t) });
   const source = readFileSync(new URL("../../src/host/mcp-browser.mjs", import.meta.url), "utf8");
