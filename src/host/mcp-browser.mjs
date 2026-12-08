@@ -12,8 +12,8 @@
 // No dependencies — Node built-ins only, 100% local.
 
 import net from "node:net";
-import { readFileSync, statSync } from "node:fs";
-import { basename } from "node:path";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 
 const PORT = parseInt(process.env.RK_BRIDGE_PORT || "0", 10);
 const TOKEN = process.env.RK_BRIDGE_TOKEN || "";
@@ -324,6 +324,13 @@ function connect() {
 // actually finishes loading.
 // Match both hosts, then allow five seconds for their result to reach this relay.
 const OP_TIMEOUT_MS = { navigate: 45000, reload: 45000, screenshot: 45000 };
+// Mac ops: the command's own time, plus a while for the user to answer the app's ask.
+// Keep in step with browserRequest in claude-host.mjs.
+function opTimeout(op, args) {
+  if (!op.startsWith("mac_")) return OP_TIMEOUT_MS[op] || 30000;
+  const seconds = Math.min(600, Math.max(1, Number(args && args.timeoutSec) || 60));
+  return (seconds + 180) * 1000;
+}
 
 function callHost(op, args) {
   return new Promise((resolve) => {
@@ -354,7 +361,7 @@ function callHost(op, args) {
         pending.delete(reqId);
         resolve({ ok: false, error: "Lizard Studio browser connection timed out. " + RECONNECT_HELP });
       }
-    }, (OP_TIMEOUT_MS[op] || 30000) + 5000);
+    }, opTimeout(op, args) + 5000);
   });
 }
 
@@ -395,7 +402,7 @@ async function handle(m) {
       reply(id, {
         protocolVersion: (params && params.protocolVersion) || "2024-11-05",
         capabilities: { tools: {} },
-        serverInfo: { name: "rk-browser", version: "0.1.0" },
+        serverInfo: { name: TOOLSET === "mac" ? "rk-mac" : "rk-browser", version: "0.1.0" },
       });
       break;
     case "notifications/initialized":
@@ -408,11 +415,20 @@ async function handle(m) {
       reply(id, {});
       break;
     case "tools/list":
-      reply(id, { tools: [...TOOLS, ...WORKFLOW_TOOLS] });
+      reply(id, { tools: TOOLSET === "mac" ? MAC_TOOLS : [...TOOLS, ...WORKFLOW_TOOLS] });
       break;
     case "tools/call": {
       const name = (params && params.name) || "";
       const args = (params && params.arguments) || {};
+      if (TOOLSET === "mac") {
+        const res = await macCall(name, args).catch((e) => ({ ok: false, error: (e && e.message) || String(e) }));
+        if (!res || res.ok === false) {
+          reply(id, { content: [{ type: "text", text: "Error: " + ((res && res.error) || "the Mac did not answer") }], isError: true });
+        } else {
+          reply(id, macResult(res.data));
+        }
+        break;
+      }
       if (workflows.names.has(name)) {
         try {
           const result = await workflows.execute(name, args, id);
@@ -515,6 +531,105 @@ function toolResult(name, data) {
       ? full.slice(0, 100000) + "\n…[truncated " + (full.length - 100000) + " chars — narrow with a selector or a smaller limit]"
       : full;
   return { content: [{ type: "text", text }] };
+}
+
+// ---- the user's Mac (RK_TOOLSET=mac) ----------------------------------------
+// The same relay, started a second time as MCP server `mac` for chats that
+// Lizard Bot (the Mac app, lizard-build/lizard-bot) runs. Each tool becomes op "mac_<name>"; the host passes
+// it to the app like a browser op, and the app runs it on the Mac after the
+// user's go-ahead there. Files move in chunks in this relay (file_get, file_put).
+const TOOLSET = process.env.RK_TOOLSET === "mac" ? "mac" : "browser";
+const MAC_SECONDS = { type: "number", description: "Seconds to wait for it to finish (default 60, at most 600)." };
+const macTool = (name, description, properties = {}, required = []) => ({
+  name, description, inputSchema: { type: "object", properties, required, additionalProperties: false },
+});
+const MAC_TOOLS = [
+  macTool("shell", "Run a command with /bin/zsh -l on the user's Mac (not in this sandbox). Returns the exit code, stdout and stderr (100 KB each at most). Lizard Bot may ask the user first.",
+    { command: { type: "string" }, cwd: { type: "string", description: "Folder on the Mac (default: home)." }, stdin: { type: "string" }, timeoutSec: MAC_SECONDS }, ["command"]),
+  macTool("applescript", "Run AppleScript (or JavaScript for Automation) with osascript on the user's Mac and return its result. Best way to drive apps with a scripting dictionary: Finder, Mail, Calendar, Notes, Music, System Events, Google Chrome.",
+    { script: { type: "string" }, language: { type: "string", enum: ["applescript", "javascript"] }, timeoutSec: MAC_SECONDS }, ["script"]),
+  macTool("screenshot", "Take a screenshot of the user's Mac: a display (default: the main one) or one app's front window. Coordinates in the image are what click, drag and scroll take.",
+    { display: { type: "number", description: "Display number from apps (1 = main)." }, app: { type: "string", description: "App name: capture its front window only." } }),
+  macTool("click", "Click at a point of the last screenshot of that display (image pixels).",
+    { x: { type: "number" }, y: { type: "number" }, button: { type: "string", enum: ["left", "right"] }, double: { type: "boolean" }, display: { type: "number" } }, ["x", "y"]),
+  macTool("drag", "Drag the mouse from one point to another (image pixels of the last screenshot).",
+    { fromX: { type: "number" }, fromY: { type: "number" }, toX: { type: "number" }, toY: { type: "number" }, display: { type: "number" } }, ["fromX", "fromY", "toX", "toY"]),
+  macTool("scroll", "Scroll by lines at a point (default: where the mouse is). Positive dy scrolls down.",
+    { dx: { type: "number" }, dy: { type: "number" }, x: { type: "number" }, y: { type: "number" }, display: { type: "number" } }),
+  macTool("type", "Type text into the focused field on the Mac.", { text: { type: "string" } }, ["text"]),
+  macTool("key", "Press a key or chord on the Mac, e.g. \"Return\", \"Escape\", \"cmd+c\", \"cmd+shift+4\", \"Down\".", { key: { type: "string" } }, ["key"]),
+  macTool("open", "Open a URL, a file or folder, or an app on the Mac (like the `open` command).",
+    { target: { type: "string", description: "URL, path or app name." }, app: { type: "string", description: "Open the target with this app." } }, ["target"]),
+  macTool("apps", "List the Mac's displays, running apps and visible windows (app, title, bounds)."),
+  macTool("clipboard", "Read the Mac's clipboard text, or write it when text is given.", { text: { type: "string" } }),
+  macTool("file_get", "Copy a file from the Mac into this sandbox (at most 200 MB). Returns where it landed.",
+    { path: { type: "string", description: "Path on the Mac." }, to: { type: "string", description: "Path in this sandbox (default /tmp/mac-files/<name>)." } }, ["path"]),
+  macTool("file_put", "Copy a file from this sandbox to the Mac (at most 200 MB), e.g. into ~/Downloads.",
+    { from: { type: "string", description: "Path in this sandbox." }, path: { type: "string", description: "Path on the Mac (a folder keeps the file's name)." } }, ["from", "path"]),
+];
+const MAC_FILE_MAX = 200 * 1024 * 1024;
+const MAC_PUT_CHUNK = 450 * 1024; // bytes per op: under the host's 900 KB message cap once base64'd
+const MAC_GET_CHUNK = 4 * 1024 * 1024; // answers from the app have no such cap
+
+async function macFileGet(args) {
+  const first = await callHost("mac_file_read", { path: args.path, offset: 0, length: MAC_GET_CHUNK });
+  if (!first || first.ok === false) return first;
+  const size = Number(first.data?.size) || 0;
+  if (size > MAC_FILE_MAX) return { ok: false, error: `The file is ${size} bytes, over the 200 MB limit.` };
+  const name = basename(String(first.data?.name || args.path));
+  const to = String(args.to || "") || join("/tmp/mac-files", name);
+  mkdirSync(dirname(to), { recursive: true });
+  const parts = [Buffer.from(String(first.data?.data || ""), "base64")];
+  let got = parts[0].length;
+  while (got < size) {
+    const next = await callHost("mac_file_read", { path: args.path, offset: got, length: MAC_GET_CHUNK });
+    if (!next || next.ok === false) return next;
+    const buf = Buffer.from(String(next.data?.data || ""), "base64");
+    if (!buf.length) return { ok: false, error: "The file got shorter while it was copied." };
+    parts.push(buf);
+    got += buf.length;
+  }
+  writeFileSync(to, Buffer.concat(parts));
+  return { ok: true, data: { copied: to, bytes: got } };
+}
+
+async function macFilePut(args) {
+  let buf;
+  try {
+    const st = statSync(String(args.from || ""));
+    if (!st.isFile()) return { ok: false, error: "Not a file: " + args.from };
+    if (st.size > MAC_FILE_MAX) return { ok: false, error: `The file is ${st.size} bytes, over the 200 MB limit.` };
+    buf = readFileSync(String(args.from));
+  } catch (e) {
+    return { ok: false, error: "Can't read " + args.from + ": " + ((e && e.message) || e) };
+  }
+  const name = basename(String(args.from));
+  let last = null;
+  for (let off = 0; off === 0 || off < buf.length; off += MAC_PUT_CHUNK) {
+    const end = Math.min(buf.length, off + MAC_PUT_CHUNK);
+    last = await callHost("mac_file_write", { path: args.path, name, offset: off, size: buf.length,
+      data: buf.subarray(off, end).toString("base64"), done: end >= buf.length });
+    if (!last || last.ok === false) return last;
+  }
+  return last;
+}
+
+async function macCall(name, args) {
+  if (name === "file_get") return macFileGet(args);
+  if (name === "file_put") return macFilePut(args);
+  return callHost("mac_" + name, args);
+}
+
+function macResult(data) {
+  const content = [];
+  const url = typeof data?.dataUrl === "string" ? /^data:(image\/(?:png|jpeg));base64,(.*)$/s.exec(data.dataUrl) : null;
+  if (url) {
+    content.push({ type: "image", data: url[2], mimeType: url[1] });
+    const { dataUrl, ...rest } = data;
+    if (Object.keys(rest).length) content.push({ type: "text", text: JSON.stringify(rest, null, 2) });
+    return { content };
+  }
+  return toolResult("mac", data);
 }
 
 // BEGIN GENERATED BROWSER WORKFLOWS

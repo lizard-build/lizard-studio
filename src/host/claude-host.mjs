@@ -16,7 +16,9 @@
 // stream back to the right conversation.
 //
 // Protocol — panel -> host:
-//   { type:"start",   id, cwd, model?, effort?, permissionMode?, resume? }  spawn (or respawn) claude
+//   { type:"start",   id, cwd, model?, effort?, permissionMode?, resume?, device? }  spawn (or respawn) claude
+//                                                                 device "mac": Lizard Bot (the Mac app) runs
+//                                                                 this chat; claude also gets its mac tools
 //   { type:"prompt",  id, text, images? }                          send one user turn (images: [{mediaType,data}])
 //   { type:"interrupt", id }                                       hard-stop: kill + resume the session
 //   { type:"killShell", id, taskId, shellId?, command?,            kill just one background shell / dev
@@ -257,7 +259,8 @@ function lineJsonReader(onMsg, maxBuf = 32 * 1024 * 1024) {
 //      when the panel cancels it.
 // v46: a pasted code the CLI can't read ends the sign-in with a reason instead of
 //      leaving the card on "Signing in…".
-const HOST_VERSION = 46;
+// v47: `start` takes device "mac": the chat also gets Lizard Bot's Mac tools (server `mac`).
+const HOST_VERSION = 47;
 
 log("=== host starting ===", "node", process.version, "argv", JSON.stringify(process.argv.slice(2)));
 
@@ -769,10 +772,17 @@ function browserRequest(op, args, session) {
         browserPending.delete(bid);
         resolve({ ok: false, error: "Lizard Studio did not answer the browser request. Check browser access with a read before retrying an action; it may have completed. If access still fails, report this error and continue work that does not need browser access. This timeout does not establish that the side panel is closed or that reopening it will help." });
       }
-    }, ["navigate", "reload", "screenshot"].includes(op) ? 45000 : 30000);
+    }, browserTimeout(op, args));
     browserPending.set(bid, { resolve, timer });
     send({ type: "browser", bid, op, args, session });
   });
+}
+
+// A Mac op (mcp-browser.mjs with RK_TOOLSET=mac) waits for its command and for the
+// user's answer to Lizard Bot's ask. Keep in step with opTimeout there.
+function browserTimeout(op, args) {
+  if (String(op).startsWith("mac_")) return (Math.min(600, Math.max(1, Number(args && args.timeoutSec) || 60)) + 180) * 1000;
+  return ["navigate", "reload", "screenshot"].includes(op) ? 45000 : 30000;
 }
 
 function resolveBrowser(msg) {
@@ -792,6 +802,12 @@ const SANDBOX_HINT =
   "3. You are about to run code that neither you nor the user can vouch for (a cloned repo, an unknown package, a downloaded script).\n" +
   "4. The user wants something running locally to be reachable by others.\n" +
   "Base the numbers on a measurement when you can: time one part, count the parts, check the core count and free memory. In the offer, say how many parts or how much load, and the rough time locally versus in Sandboxes. Make it one sentence at the end of your reply and ask. Never start a sandbox without a yes. Offer at most once per conversation and never after the user declines. Do not offer for quick or light work, when the user already uses another platform, or when none of the above applies. Do not state prices, speeds or machine sizes you were not given.";
+
+// Appended for a chat Lizard Bot runs (device "mac").
+const MAC_HINT =
+  "The user's Mac is connected through Lizard Bot, a Mac app. The mcp__mac__* tools act on that Mac, not on this sandbox: shell runs zsh there, applescript runs AppleScript or JavaScript for Automation, screenshot / click / drag / scroll / type / key see and drive the screen (click with the pixel coordinates of the last screenshot), open opens URLs, files and apps, apps lists displays, apps and windows, clipboard reads or writes the clipboard, file_get copies a file from the Mac into this sandbox and file_put copies one back. " +
+  "Files and programs on the Mac are not in this sandbox, and the reverse. The browser_* tools drive the Chrome on the same Mac. " +
+  "Prefer shell and applescript when an app can be scripted; use the screen tools for the rest. The user may approve or refuse each action in Lizard Bot; a refusal is final for that action. Never run a destructive command on the Mac (deleting files, changing system settings, sending messages or mail) unless the user asked for exactly that.";
 
 // Appended to claude's system prompt so it knows the live-tab tools exist.
 const BROWSER_HINT =
@@ -1425,12 +1441,15 @@ function keepRunningTurn({ id, cwd, resume }) {
   return true;
 }
 
-function startClaude({ id, cwd, model, effort, permissionMode, resume }) {
+function startClaude({ id, cwd, model, effort, permissionMode, resume, device }) {
   id = id || "default";
   if (permissionMode && !["default", "manual", "acceptEdits", "auto", "bypassPermissions", "dontAsk", "plan"].includes(permissionMode)) {
     send({ type: "error", id, code: "INVALID_PERMISSION_MODE", message: "This permission setting is not supported by Claude Code." });
     return;
   }
+  // A respawn (Stop, a model switch, a rewind) keeps the chat's device tools.
+  if (device === undefined) device = (sessions.get(id) || {}).device;
+  device = device === "mac" ? "mac" : null;
   // Remote Control lives in the claude process, so a respawn (model/mode switch,
   // Stop) drops it. Remember it was on and re-arm the new child once it's up —
   // the phone stays attached across a switch instead of going quiet.
@@ -1457,6 +1476,7 @@ function startClaude({ id, cwd, model, effort, permissionMode, resume }) {
     model: model || null,
     effort: effort || null,
     mode: permissionMode || "default",
+    device,
     sessionId: resume || null,
     stderrBuf: "",
     // Pending can_use_tool asks: request_id -> the tool's ORIGINAL input. Kept
@@ -1527,9 +1547,12 @@ function startClaude({ id, cwd, model, effort, permissionMode, resume }) {
   // of the chat's own tab need no ask; other tabs, browser_tabs and
   // browser_eval go through the normal permission flow.
   if (bridgePort && existsSync(MCP_RELAY)) {
+    const relayEnv = { RK_BRIDGE_PORT: String(bridgePort), RK_BRIDGE_TOKEN: BRIDGE_TOKEN, RK_BRIDGE_SESSION: id };
     const mcp = JSON.stringify({
       mcpServers: {
-        browser: { command: NODE, args: [MCP_RELAY], env: { RK_BRIDGE_PORT: String(bridgePort), RK_BRIDGE_TOKEN: BRIDGE_TOKEN, RK_BRIDGE_SESSION: id } },
+        browser: { command: NODE, args: [MCP_RELAY], env: relayEnv },
+        // The same relay as server `mac`: its tools act on the user's Mac through Lizard Bot.
+        ...(s.device === "mac" ? { mac: { command: NODE, args: [MCP_RELAY], env: { ...relayEnv, RK_TOOLSET: "mac" } } } : {}),
       },
     });
     // Write the mcp-config to an owner-only (0600) file and pass its PATH rather
@@ -1549,6 +1572,7 @@ function startClaude({ id, cwd, model, effort, permissionMode, resume }) {
     const allowed = browserAllowedTools(s.mode);
     if (allowed) args.push("--allowedTools", allowed);
     briefing.push(BROWSER_HINT);
+    if (s.device === "mac") briefing.push(MAC_HINT);
   }
   if (existsSync(SKILL_MARKER)) briefing.push(SANDBOX_HINT);
   briefing.push(A2UI_HINT);
