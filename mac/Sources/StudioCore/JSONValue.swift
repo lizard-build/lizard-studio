@@ -102,7 +102,7 @@ public extension JSONValue {
     /// Compact JSON.
     func encoded() -> Data {
         let encoder = JSONEncoder()
-        encoder.outputFormatting = [.withoutEscapingSlashes]
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return (try? encoder.encode(self)) ?? Data("null".utf8)
     }
     func jsonText(pretty: Bool = false) -> String {

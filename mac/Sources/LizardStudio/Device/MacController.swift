@@ -135,10 +135,11 @@ final class MacController: @unchecked Sendable {
         }
     }
 
-    /// Ops that only read. The app may run these without asking.
+    /// Ops that only look. The app may run these without asking. Copying a file to the cloud is
+    /// not one of them: it would let Claude take any file (~/.ssh too) without a word.
     static func isReadOnly(op: String, args: JSONValue) -> Bool {
         switch op {
-        case "mac_screenshot", "mac_apps", "mac_file_read": return true
+        case "mac_screenshot", "mac_apps": return true
         case "mac_clipboard": return args.argString("text") == nil
         default: return false
         }
