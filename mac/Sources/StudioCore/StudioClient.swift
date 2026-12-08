@@ -33,6 +33,10 @@ public struct ModelOption: Identifiable, Equatable, Sendable {
     public var id: String
     public var label: String
     public var description: String
+
+    public init(id: String, label: String, description: String = "") {
+        self.id = id; self.label = label; self.description = description
+    }
 }
 
 /// One chat while the app runs.

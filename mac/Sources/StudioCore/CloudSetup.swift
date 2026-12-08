@@ -95,7 +95,8 @@ public final class CloudSetup: @unchecked Sendable {
         c.scheme = "wss"
         c.host = host
         c.path = "/studio"
-        c.queryItems = [URLQueryItem(name: "k", value: key), URLQueryItem(name: "lizard_token", value: s.portToken ?? "")]
+        c.queryItems = [URLQueryItem(name: "k", value: key), URLQueryItem(name: "client", value: "mac"),
+                        URLQueryItem(name: "lizard_token", value: s.portToken ?? "")]
         guard let url = c.url else { throw LizardError("Bad bridge address.", code: "SETUP_FAILED") }
         return url
     }

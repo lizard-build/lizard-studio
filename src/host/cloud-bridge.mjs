@@ -708,12 +708,13 @@ class Socket {
 /** The extension's connection that currently owns the host. */
 let peer = null;
 
-function openPeer(ws) {
+function openPeer(ws, client) {
   if (peer) {
     log("taken over by a newer connection");
-    peer.close(4009, peer.client === "mac" ? "Lizard Studio opened in a browser" : "Lizard Studio opened in another browser window");
+    peer.close(4009, client === "mac" ? "Lizard Studio opened in the Mac app"
+      : peer.client === "mac" ? "Lizard Studio opened in a browser" : "Lizard Studio opened in another browser window");
   }
-  const p = { ws, attached: false, client: "", waitFor: Infinity, pending: [], get open() { return ws.open; },
+  const p = { ws, attached: false, client, waitFor: Infinity, pending: [], get open() { return ws.open; },
     send: (t) => ws.send(t), close: (code, why) => ws.close(code, why) };
   peer = p;
   lastActivityAt = Date.now();
@@ -807,7 +808,8 @@ server.on("upgrade", (req, socket) => {
   const accept = createHash("sha1").update(key + GUID).digest("base64");
   socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
     `Sec-WebSocket-Accept: ${accept}\r\n\r\n`);
-  openPeer(new Socket(socket));
+  // The Mac app says so here too (?client=mac), so a browser it takes over learns why.
+  openPeer(new Socket(socket), url.searchParams.get("client") === "mac" ? "mac" : "");
   dial();
 });
 
