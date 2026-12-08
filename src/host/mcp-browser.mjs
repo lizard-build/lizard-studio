@@ -534,8 +534,8 @@ function toolResult(name, data) {
 }
 
 // ---- the user's Mac (RK_TOOLSET=mac) ----------------------------------------
-// The same relay, started a second time as MCP server `mac` for chats that the
-// Lizard Studio Mac app runs. Each tool becomes op "mac_<name>"; the host passes
+// The same relay, started a second time as MCP server `mac` for chats that
+// Lizard Bot (the Mac app, lizard-build/lizard-bot) runs. Each tool becomes op "mac_<name>"; the host passes
 // it to the app like a browser op, and the app runs it on the Mac after the
 // user's go-ahead there. Files move in chunks in this relay (file_get, file_put).
 const TOOLSET = process.env.RK_TOOLSET === "mac" ? "mac" : "browser";
@@ -544,7 +544,7 @@ const macTool = (name, description, properties = {}, required = []) => ({
   name, description, inputSchema: { type: "object", properties, required, additionalProperties: false },
 });
 const MAC_TOOLS = [
-  macTool("shell", "Run a command with /bin/zsh -l on the user's Mac (not in this sandbox). Returns the exit code, stdout and stderr (100 KB each at most). The Mac app may ask the user first.",
+  macTool("shell", "Run a command with /bin/zsh -l on the user's Mac (not in this sandbox). Returns the exit code, stdout and stderr (100 KB each at most). Lizard Bot may ask the user first.",
     { command: { type: "string" }, cwd: { type: "string", description: "Folder on the Mac (default: home)." }, stdin: { type: "string" }, timeoutSec: MAC_SECONDS }, ["command"]),
   macTool("applescript", "Run AppleScript (or JavaScript for Automation) with osascript on the user's Mac and return its result. Best way to drive apps with a scripting dictionary: Finder, Mail, Calendar, Notes, Music, System Events, Google Chrome.",
     { script: { type: "string" }, language: { type: "string", enum: ["applescript", "javascript"] }, timeoutSec: MAC_SECONDS }, ["script"]),

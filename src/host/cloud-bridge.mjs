@@ -35,7 +35,7 @@ import net from "node:net";
 // 3: answers cloudStats with the sandbox's CPU, memory and disk (the panel's usage popover).
 // 4: takes a chat moved in from the user's computer (cloudUploadStart/Part, cloudMoveIn).
 // 5: takes moved chats up to 6 GB packed (5 GB of files, which footage hardly shrinks).
-// 6: knows the Lizard Studio Mac app (cloudHello client "mac"); answers its `mac_*` ops itself
+// 6: knows Lizard Bot, the Mac app (client "mac"); answers its `mac_*` ops itself
 //    when the browser holds the bridge instead.
 export const BRIDGE_VERSION = 6;
 const PORT = Number(process.env.LIZARD_STUDIO_BRIDGE_PORT || 8789);
@@ -326,7 +326,7 @@ function fromDaemon(text) {
     }
     if (msg.type === "browser" && typeof msg.bid === "number" && String(msg.op).startsWith("mac_") && peer.client !== "mac") {
       toDaemon(JSON.stringify({ type: "browserResult", bid: msg.bid, ok: false,
-        error: "The user's Mac is not connected: the Mac tools work only while the Lizard Studio Mac app holds the cloud (now the browser extension does). Continue without the Mac and say what you could not do." }));
+        error: "The user's Mac is not connected: the Mac tools work only while Lizard Bot, the Mac app, holds the cloud (now the browser extension does). Continue without the Mac and say what you could not do." }));
       return;
     }
     if (msg.type === "daemonSnapshot") snapshotsSeen++;
@@ -711,7 +711,7 @@ let peer = null;
 function openPeer(ws, client) {
   if (peer) {
     log("taken over by a newer connection");
-    peer.close(4009, client === "mac" ? "Lizard Studio opened in the Mac app"
+    peer.close(4009, client === "mac" ? "Lizard Bot opened your cloud chats"
       : peer.client === "mac" ? "Lizard Studio opened in a browser" : "Lizard Studio opened in another browser window");
   }
   const p = { ws, attached: false, client, waitFor: Infinity, pending: [], get open() { return ws.open; },
@@ -726,7 +726,7 @@ function openPeer(ws, client) {
     switch (msg.type) {
       case "cloudPing": p.send(JSON.stringify({ type: "cloudPong", at: Date.now() })); return;
       case "cloudHello":
-        // The Mac app says so; the extension sends no client.
+        // Lizard Bot says so; the extension sends no client.
         if (msg.client === "mac") p.client = "mac";
         p.send(JSON.stringify({ type: "cloudHello", bridgeVersion: BRIDGE_VERSION, sandboxId: config().sandboxId,
           idleMinutes: config().idleMinutes, chats: chatsView(), now: Date.now() }));
@@ -808,7 +808,7 @@ server.on("upgrade", (req, socket) => {
   const accept = createHash("sha1").update(key + GUID).digest("base64");
   socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
     `Sec-WebSocket-Accept: ${accept}\r\n\r\n`);
-  // The Mac app says so here too (?client=mac), so a browser it takes over learns why.
+  // Lizard Bot says so here too (?client=mac), so a browser it takes over learns why.
   openPeer(new Socket(socket), url.searchParams.get("client") === "mac" ? "mac" : "");
   dial();
 });

@@ -618,8 +618,8 @@
         clearTimeout(late);
         if (!opened) { reject(new CloudError("Can't reach the Studio bridge.", "BRIDGE_UNREACHABLE")); return; }
         if (ev.code === 4009) {
-          // Bridge v6 names the Mac app as the one that took over.
-          saveState({ takenOver: Date.now(), takenBy: /Mac app/.test(ev.reason || "") ? "mac" : "browser" });
+          // Bridge v6 names Lizard Bot (the Mac app) when it took over.
+          saveState({ takenOver: Date.now(), takenBy: /Lizard Bot/.test(ev.reason || "") ? "mac" : "browser" });
           setStatus({ phase: "takenOver" });
           fail("Lizard Studio opened the cloud in another browser window.");
           return;

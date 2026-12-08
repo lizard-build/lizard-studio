@@ -25,7 +25,7 @@ Chrome service worker ──wss──► cloud-bridge.mjs (sandbox, port 8789, e
 | `src/host/cloud-bridge.mjs` | Sandbox. Links the extension to the host daemon; pauses the sandbox when idle; keeps its lifetime; files, folders, chats moved in from this computer and the sandbox's load for the panel. |
 | `src/host/cloud-setup.sh` | Sandbox. Moves agent state onto the volume, installs the host from npm, starts the bridge. |
 
-The Mac app (`mac/`, see `mac/README.md`) is a second client of the same bridge and protocol. It says `cloudHello {client: "mac"}`, and the chats it starts send `device: "mac"` with `start`: the host then adds MCP server `mac` (the same relay with `RK_TOOLSET=mac`), whose `mac_*` ops the app runs on the Mac. The app also answers the `browser_*` ops itself, through AppleScript in Chrome. While the extension holds the bridge, the bridge refuses `mac_*` ops itself (bridge v6).
+Lizard Bot, the Mac app ([lizard-build/lizard-bot](https://github.com/lizard-build/lizard-bot)), is a second client of the same bridge and protocol. It connects with `?client=mac` and says `cloudHello {client: "mac"}`, and the chats it starts send `device: "mac"` with `start`: the host then adds MCP server `mac` (the same relay with `RK_TOOLSET=mac`), whose `mac_*` ops the app runs on the Mac. It also answers the `browser_*` ops itself, through AppleScript in Chrome. While the extension holds the bridge, the bridge refuses `mac_*` ops itself (bridge v6).
 
 The extension always dials out; nothing listens on the user's computer. The bridge checks the exposed port's token and a bridge key (on the volume). The worker sends a keepalive every 20 s: since Chrome 116, WebSocket traffic keeps an MV3 worker alive.
 

@@ -21,8 +21,3 @@ dist/
 # Codex launchd relay and per-process tokens.
 src/host/codex-spawn-shim.mjs
 src/host/.codex-spawn-token-*
-
-# Mac app (mac/): SwiftPM build output and the bundled app.
-mac/.build/
-mac/dist/
-mac/.swiftpm/

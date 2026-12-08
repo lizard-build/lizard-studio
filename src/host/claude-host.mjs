@@ -17,7 +17,7 @@
 //
 // Protocol — panel -> host:
 //   { type:"start",   id, cwd, model?, effort?, permissionMode?, resume?, device? }  spawn (or respawn) claude
-//                                                                 device "mac": the Lizard Studio Mac app runs
+//                                                                 device "mac": Lizard Bot (the Mac app) runs
 //                                                                 this chat; claude also gets its mac tools
 //   { type:"prompt",  id, text, images? }                          send one user turn (images: [{mediaType,data}])
 //   { type:"interrupt", id }                                       hard-stop: kill + resume the session
@@ -259,7 +259,7 @@ function lineJsonReader(onMsg, maxBuf = 32 * 1024 * 1024) {
 //      when the panel cancels it.
 // v46: a pasted code the CLI can't read ends the sign-in with a reason instead of
 //      leaving the card on "Signing in…".
-// v47: `start` takes device "mac": the chat also gets the Mac app's tools (server `mac`).
+// v47: `start` takes device "mac": the chat also gets Lizard Bot's Mac tools (server `mac`).
 const HOST_VERSION = 47;
 
 log("=== host starting ===", "node", process.version, "argv", JSON.stringify(process.argv.slice(2)));
@@ -779,7 +779,7 @@ function browserRequest(op, args, session) {
 }
 
 // A Mac op (mcp-browser.mjs with RK_TOOLSET=mac) waits for its command and for the
-// user's answer to the Mac app's ask. Keep in step with opTimeout there.
+// user's answer to Lizard Bot's ask. Keep in step with opTimeout there.
 function browserTimeout(op, args) {
   if (String(op).startsWith("mac_")) return (Math.min(600, Math.max(1, Number(args && args.timeoutSec) || 60)) + 180) * 1000;
   return ["navigate", "reload", "screenshot"].includes(op) ? 45000 : 30000;
@@ -803,11 +803,11 @@ const SANDBOX_HINT =
   "4. The user wants something running locally to be reachable by others.\n" +
   "Base the numbers on a measurement when you can: time one part, count the parts, check the core count and free memory. In the offer, say how many parts or how much load, and the rough time locally versus in Sandboxes. Make it one sentence at the end of your reply and ask. Never start a sandbox without a yes. Offer at most once per conversation and never after the user declines. Do not offer for quick or light work, when the user already uses another platform, or when none of the above applies. Do not state prices, speeds or machine sizes you were not given.";
 
-// Appended for a chat the Lizard Studio Mac app runs (device "mac").
+// Appended for a chat Lizard Bot runs (device "mac").
 const MAC_HINT =
-  "The user's Mac is connected through the Lizard Studio Mac app. The mcp__mac__* tools act on that Mac, not on this sandbox: shell runs zsh there, applescript runs AppleScript or JavaScript for Automation, screenshot / click / drag / scroll / type / key see and drive the screen (click with the pixel coordinates of the last screenshot), open opens URLs, files and apps, apps lists displays, apps and windows, clipboard reads or writes the clipboard, file_get copies a file from the Mac into this sandbox and file_put copies one back. " +
+  "The user's Mac is connected through Lizard Bot, a Mac app. The mcp__mac__* tools act on that Mac, not on this sandbox: shell runs zsh there, applescript runs AppleScript or JavaScript for Automation, screenshot / click / drag / scroll / type / key see and drive the screen (click with the pixel coordinates of the last screenshot), open opens URLs, files and apps, apps lists displays, apps and windows, clipboard reads or writes the clipboard, file_get copies a file from the Mac into this sandbox and file_put copies one back. " +
   "Files and programs on the Mac are not in this sandbox, and the reverse. The browser_* tools drive the Chrome on the same Mac. " +
-  "Prefer shell and applescript when an app can be scripted; use the screen tools for the rest. The user may approve or refuse each action in the Mac app; a refusal is final for that action. Never run a destructive command on the Mac (deleting files, changing system settings, sending messages or mail) unless the user asked for exactly that.";
+  "Prefer shell and applescript when an app can be scripted; use the screen tools for the rest. The user may approve or refuse each action in Lizard Bot; a refusal is final for that action. Never run a destructive command on the Mac (deleting files, changing system settings, sending messages or mail) unless the user asked for exactly that.";
 
 // Appended to claude's system prompt so it knows the live-tab tools exist.
 const BROWSER_HINT =
@@ -1551,7 +1551,7 @@ function startClaude({ id, cwd, model, effort, permissionMode, resume, device })
     const mcp = JSON.stringify({
       mcpServers: {
         browser: { command: NODE, args: [MCP_RELAY], env: relayEnv },
-        // The same relay as server `mac`: its tools act on the user's Mac through the Mac app.
+        // The same relay as server `mac`: its tools act on the user's Mac through Lizard Bot.
         ...(s.device === "mac" ? { mac: { command: NODE, args: [MCP_RELAY], env: { ...relayEnv, RK_TOOLSET: "mac" } } } : {}),
       },
     });
