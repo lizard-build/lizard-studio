@@ -1,0 +1,39 @@
+# Builds the Lizard Studio Mac app (mac/) on a macOS runner: tests StudioCore, bundles a
+# universal "Lizard Studio.app" and keeps the zip as a build artifact.
+name: Mac app
+
+on:
+  push:
+    paths:
+      - "mac/**"
+      - ".github/workflows/mac-app.yml"
+  pull_request:
+    paths:
+      - "mac/**"
+  workflow_dispatch: {}
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Toolchain
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_16*.app | sort -V | tail -1)" || true
+          swift --version
+
+      - name: Test StudioCore
+        working-directory: mac
+        run: swift test
+
+      - name: Build the app
+        run: bash mac/scripts/bundle.sh "0.1.${{ github.run_number }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lizard-Studio-mac
+          path: mac/dist/Lizard-Studio-mac.zip
+          if-no-files-found: error
