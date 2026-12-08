@@ -257,7 +257,9 @@
       return;
     }
     if (phase === "takenOver" || state.takenOver) {
-      content.appendChild(card("Cloud chats are open elsewhere", "Another browser window took over your cloud sandbox. Take it back to continue here."));
+      content.appendChild(card("Cloud chats are open elsewhere", state.takenBy === "mac"
+        ? "The Lizard Studio Mac app took over your cloud sandbox. Take it back to continue here."
+        : "Another browser window took over your cloud sandbox. Take it back to continue here."));
       actions.append(button("cloud-btn", "Take back", (e) => run("takeBack", {}, e.currentTarget)), useLocal());
       return;
     }
@@ -431,7 +433,7 @@
     const sb = section("Sandbox");
     const phase = status.phase;
     const statusText = phase === "connected" ? "Running" : phase === "paused" ? "Paused" : phase === "waking" ? "Waking" : phase === "setup" ? "Setting up"
-      : phase === "error" ? "Error" : phase === "takenOver" ? "In another window" : state.sandboxId ? "Not connected" : "Not created yet";
+      : phase === "error" ? "Error" : phase === "takenOver" ? (state.takenBy === "mac" ? "In the Mac app" : "In another window") : state.sandboxId ? "Not connected" : "Not created yet";
     const st = h("span", "settings-kv-status");
     st.append(h("span", "settings-kv-dot" + (phase === "connected" ? " ok" : "")), document.createTextNode(statusText));
     kv(sb, "Status", st);

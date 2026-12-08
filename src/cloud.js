@@ -618,7 +618,8 @@
         clearTimeout(late);
         if (!opened) { reject(new CloudError("Can't reach the Studio bridge.", "BRIDGE_UNREACHABLE")); return; }
         if (ev.code === 4009) {
-          saveState({ takenOver: Date.now() });
+          // Bridge v6 names the Mac app as the one that took over.
+          saveState({ takenOver: Date.now(), takenBy: /Mac app/.test(ev.reason || "") ? "mac" : "browser" });
           setStatus({ phase: "takenOver" });
           fail("Lizard Studio opened the cloud in another browser window.");
           return;
@@ -896,10 +897,10 @@
 
   function publicState() {
     const { mode, user, workspaceId, workspaceSlug, projectId, projectSlug, sandboxId, size, idleMinutes: idle, browserAccess,
-      volumeGb, hostVersion, takenOver, error, trial, plan } = state;
+      volumeGb, hostVersion, takenOver, takenBy, error, trial, plan } = state;
     return { mode: mode || "local", signedIn: !!auth?.accessToken, user, workspaceId, workspaceSlug, projectId, projectSlug, sandboxId,
       size, idleMinutes: idle ?? 30, browserAccess: browserAccess !== false, volumeGb: volumeGb || VOLUME_GB, hostVersion,
-      takenOver: !!takenOver, error, trial: !!trial, plan: plan || null, sizes: SIZES, defaultSize: bestSize(plan), region: REGION, status };
+      takenOver: !!takenOver, takenBy: takenOver ? takenBy || "browser" : null, error, trial: !!trial, plan: plan || null, sizes: SIZES, defaultSize: bestSize(plan), region: REGION, status };
   }
   async function deleteEverything() {
     const errors = [];
