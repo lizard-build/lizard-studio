@@ -46,21 +46,35 @@ test("cloudSessions: Claude sessions and Codex rollouts, newest first, titled by
     stdio: "ignore",
   });
   t.after(() => { bridge.kill(); rmSync(dir, { recursive: true, force: true }); });
-  let ws = null;
-  for (let i = 0; i < 50 && !ws; i++) {
-    ws = await new Promise((resolve) => {
-      const s = new WebSocket(`ws://127.0.0.1:${port}/studio?k=test-key`);
-      s.onopen = () => resolve(s);
-      s.onerror = () => resolve(null);
-    });
-    if (!ws) await new Promise((r) => setTimeout(r, 100));
-  }
-  assert.ok(ws, "the bridge took the connection");
-  const answer = await new Promise((resolve) => {
-    ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.type === "cloudSessions") resolve(m); };
-    ws.send(JSON.stringify({ type: "cloudSessions", reqId: "r1" }));
+  const connect = async (query = "") => {
+    for (let i = 0; i < 50; i++) {
+      const ws = await new Promise((resolve) => {
+        const s = new WebSocket(`ws://127.0.0.1:${port}/studio?k=test-key${query}`);
+        s.onopen = () => resolve(s);
+        s.onerror = () => resolve(null);
+      });
+      if (ws) return ws;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.fail("the bridge took no connection");
+  };
+  const ask = (ws, msg, type) => new Promise((resolve) => {
+    ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.type === type) resolve(m); };
+    ws.send(JSON.stringify(msg));
   });
+  let ws = await connect();
+  assert.equal((await ask(ws, { type: "cloudHello" }, "cloudHello")).shared, false, "no Lizard Bot on this cloud yet");
+  const answer = await ask(ws, { type: "cloudSessions", reqId: "r1" }, "cloudSessions");
   ws.close();
+  // Once Lizard Bot has used the cloud, the browser hears so and adds the chats made there.
+  ws = await connect("&client=mac");
+  assert.equal((await ask(ws, { type: "cloudHello", client: "mac" }, "cloudHello")).shared, true);
+  ws.close();
+  ws = await connect();
+  const hello = await ask(ws, { type: "cloudHello" }, "cloudHello");
+  ws.close();
+  assert.equal(hello.shared, true);
+  assert.equal(hello.bridgeVersion, 7);
   assert.equal(answer.reqId, "r1");
   assert.deepEqual(answer.sessions.map((s) => [s.agent, s.sessionId, s.cwd, s.title]), [
     ["claude", "s-new", "/workspace/app", "Add a dark mode"],
