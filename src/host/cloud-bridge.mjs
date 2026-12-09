@@ -37,7 +37,9 @@ import net from "node:net";
 // 5: takes moved chats up to 6 GB packed (5 GB of files, which footage hardly shrinks).
 // 6: knows Lizard Bot, the Mac app (client "mac"); answers its `mac_*` ops itself
 //    when the browser holds the bridge instead.
-export const BRIDGE_VERSION = 6;
+// 7: lists the sandbox's past chats (cloudSessions); cloudHello says `shared` once Lizard Bot has
+//    used this cloud, so the browser adds the chats made there to its history too.
+export const BRIDGE_VERSION = 7;
 const PORT = Number(process.env.LIZARD_STUDIO_BRIDGE_PORT || 8789);
 const HOST_DIR = process.env.LIZARD_STUDIO_HOST_DIR || dirname(fileURLToPath(import.meta.url));
 const STUDIO_DIR = process.env.LIZARD_STUDIO_CLOUD_DIR || (existsSync("/workspace") ? "/workspace/.studio" : join(homedir(), ".lizard-studio-cloud"));
@@ -74,6 +76,7 @@ function config() {
     sandboxId: typeof c.sandboxId === "string" ? c.sandboxId : "",
     api: typeof c.api === "string" && /^https:\/\//.test(c.api) ? c.api.replace(/\/$/, "") : "https://lizard.build",
     idleMinutes: Number.isFinite(c.idleMinutes) && c.idleMinutes >= 0 ? c.idleMinutes : 30,
+    sharedWithMac: c.sharedWithMac === true,
   };
 }
 function setConfig(patch) {
@@ -819,8 +822,9 @@ function openPeer(ws, client) {
       case "cloudHello":
         // Lizard Bot says so; the extension sends no client.
         if (msg.client === "mac") p.client = "mac";
+        if (p.client === "mac" && !config().sharedWithMac) setConfig({ sharedWithMac: true });
         p.send(JSON.stringify({ type: "cloudHello", bridgeVersion: BRIDGE_VERSION, sandboxId: config().sandboxId,
-          idleMinutes: config().idleMinutes, chats: chatsView(), now: Date.now() }));
+          idleMinutes: config().idleMinutes, shared: config().sharedWithMac, chats: chatsView(), now: Date.now() }));
         return;
       case "cloudConfig":
         if (Number.isFinite(msg.idleMinutes) && msg.idleMinutes >= 0 && msg.idleMinutes <= 24 * 60) setConfig({ idleMinutes: msg.idleMinutes });
