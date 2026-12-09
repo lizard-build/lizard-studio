@@ -437,6 +437,10 @@
     link.insertAdjacentHTML("beforeend", " " + I("window-open", 12));
     kv(acct, "Workspace", link);
     if (planLabel()) kv(acct, "Plan", planLabel());
+    // An app that can also run on another cloud says so here (__STUDIO_CLOUD__.cloudChoice:
+    // Lizard Bot, on its own cloud or on its owner's Lizard Studio cloud). The app reloads the panel.
+    const choice = globalThis.__STUDIO_CLOUD__?.cloudChoice;
+    if (choice) toggle(acct, choice.label, choice.sub || "", !!choice.on, (on) => choice.set(on));
 
     const sb = section("Sandbox");
     const phase = status.phase;
