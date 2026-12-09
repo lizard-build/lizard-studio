@@ -10026,8 +10026,9 @@
     // First open (or a stale editor from another file): kick off a load;
     // loadConfig() re-renders (repainting this whole section) once the request
     // is in flight, so there's nothing to append here yet.
-    if (!cfgEdit || cfgEdit.key !== cfgKey || cfgEdit.agent !== agent) {
-      loadConfig(agent, cfgKey, meta.userOnly ? "user" : "user");
+    // A cloud-only app has no file on this computer: the cloud sandbox's is the only one.
+    if (!cfgEdit || cfgEdit.key !== cfgKey || cfgEdit.agent !== agent || CLOUD_ONLY && cfgEdit.scope !== "cloud") {
+      loadConfig(agent, cfgKey, CLOUD_ONLY ? "cloud" : "user");
       return;
     }
 
@@ -10035,7 +10036,7 @@
 
     // Cloud / User: the user-level file in the cloud sandbox or on this computer. Cloud shows
     // once signed in with Lizard (its file is read through the cloud's host).
-    if (!meta.userOnly && cloudOn()) {
+    if (!meta.userOnly && cloudOn() && !CLOUD_ONLY) {
       const toggle = el("div", "settings-scope");
       for (const sc of ["cloud", "user"]) {
         const b = el("button", "settings-scope-btn" + (cfgEdit.scope === sc ? " active" : ""), sc === "cloud" ? "Cloud" : "User");
@@ -10303,7 +10304,7 @@
     // small colored dot in the value carrying the connected/disconnected cue.
     const ok = connected && hostReady;
     const statusRow = el("div", "settings-kv");
-    statusRow.appendChild(el("span", "settings-kv-key", "Native host"));
+    statusRow.appendChild(el("span", "settings-kv-key", CLOUD_ONLY ? "Cloud host" : "Native host"));
     const val = el("span", "settings-kv-val settings-kv-status");
     val.appendChild(el("span", "settings-kv-dot " + (ok ? "ok" : "bad")));
     val.appendChild(document.createTextNode(ok ? "Connected" : connected ? "Connecting…" : "Not connected"));

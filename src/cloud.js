@@ -19,6 +19,7 @@
   //   image(api)         async, the create body's image: { template } or { snapshotId }
   //   setupScript(id, api, call)  async, the script that installs and starts its host (@@KEY@@)
   //   bridgePort, bridgePath, client, hostLabel, metadata
+  //   cloudOnly, signInText, browserLabel   the panel's place chip, first screen and texts (cloud-panel.js)
   const CONFIG = globalThis.__STUDIO_CLOUD__ || {};
   const NAME = CONFIG.name || globalThis.__STUDIO_CLOUD_NAME__ || "Lizard Studio";
   const VOLUME = CONFIG.volume || "studio-data";
