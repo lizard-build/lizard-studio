@@ -210,7 +210,8 @@
     const errorLine = () => { if (lastError) content.appendChild(h("div", "cloud-note err", lastError)); };
     const phase = status.phase;
     if (!signedIn) {
-      content.appendChild(card("This chat runs in the cloud", "Sign in with Lizard to run it. A Lizard sandbox runs the agent; it still reads, clicks and types in this browser, and keeps working while your laptop sleeps."));
+      content.appendChild(card("This chat runs in the cloud", globalThis.__STUDIO_CLOUD__?.signInText
+        || "Sign in with Lizard to run it. A Lizard sandbox runs the agent; it still reads, clicks and types in this browser, and keeps working while your laptop sleeps."));
       errorLine();
       actions.append(button("cloud-btn", "Sign in with Lizard", (e) => run("signIn", {}, e.currentTarget), CLOUD_SVG(16)), useLocal());
       return;
@@ -299,14 +300,17 @@
   // this computer has no helper and the user signed in with Lizard (the cloud is the host then);
   // otherwise it is the install screen, with the cloud offered next to it.
   let obLocal = null;
+  // An app whose chats all run in its cloud (cloud.js __STUDIO_CLOUD__.cloudOnly, Lizard Bot):
+  // nothing to install on this computer, so the cloud's screens show even before sign-in.
+  const CLOUD_ONLY = !!globalThis.__STUDIO_CLOUD__?.cloudOnly;
   function showOnboarding(root, { localHelper = true, onLocal = null } = {}) {
     obRoot = root;
-    if (!signedIn || localHelper) {
+    if (!CLOUD_ONLY && (!signedIn || localHelper)) {
       root.classList.remove("cloud-mode");
       if (!signedIn) decorateLocalOnboarding(root);
       return false;
     }
-    obLocal = onLocal ? { label: "Install the helper on this computer instead", onClick: onLocal } : null;
+    obLocal = onLocal && !CLOUD_ONLY ? { label: "Install the helper on this computer instead", onClick: onLocal } : null;
     root.classList.add("cloud-mode");
     views.add(renderOnboarding);
     refresh();
