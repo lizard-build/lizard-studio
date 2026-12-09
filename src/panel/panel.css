@@ -526,6 +526,7 @@ button:active > .copy-swap {
   cursor: pointer;
   transition: background 0.15s, color 0.15s;
 }
+.place-btn[hidden] { display: none; }
 .place-btn:hover,
 .folder-btn:hover,
 .branch-btn:hover,

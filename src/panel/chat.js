@@ -539,7 +539,10 @@
   let cloudGate = null;
   // Whether this computer has the helper. With a Lizard sign-in and no helper, the cloud answers
   // for the host (its `ready` carries where: "cloud") and every new chat runs there.
-  let localHelper = true;
+  // An app whose chats all run in its cloud (Lizard Bot, the Mac app; cloud.js __STUDIO_CLOUD__):
+  // no helper on this computer, every chat in the cloud, no place to pick.
+  const CLOUD_ONLY = !!globalThis.__STUDIO_CLOUD__?.cloudOnly;
+  let localHelper = !CLOUD_ONLY;
   // The user chose to install the helper rather than set the cloud up (no helper here yet).
   let wantLocalInstall = false;
 
@@ -727,7 +730,7 @@
   // (signed out of the cloud, or no helper on this computer).
   const cloudOn = () => !!globalThis.StudioCloudPanel?.isCloud();
   function defaultWhere() {
-    if (!localHelper && cloudOn()) return "cloud";
+    if (CLOUD_ONLY || !localHelper && cloudOn()) return "cloud";
     return lastWhere === "cloud" && cloudOn() ? "cloud" : "local";
   }
 
@@ -958,8 +961,8 @@
       closedQuestionIds: Array.isArray(opts.closedQuestionIds) ? opts.closedQuestionIds.slice(-200) : [],
       bookmarkColor: BOOKMARK_COLORS.some((c) => c.id === opts.bookmarkColor) ? opts.bookmarkColor : null,
       // The host that runs the chat: this computer's helper or the cloud sandbox (cloud.js).
-      where: opts.where === "cloud" ? "cloud" : "local",
-      cwd: opts.cwd || null,
+      where: CLOUD_ONLY || opts.where === "cloud" ? "cloud" : "local",
+      cwd: opts.cwd || (CLOUD_ONLY ? lastCloudCwd || "/workspace" : null),
       // Set while the chat moves from this computer to the cloud (moveChatToCloud).
       moving: false,
       // After a move, a line the next prompt carries so the agent knows its folder moved.
@@ -6679,6 +6682,13 @@
       case "hostPlaces":
         // Which hosts serve this window (cloud.js). No helper here: the cloud is the host.
         localHelper = msg.local !== false;
+        // A chat made before that was known, with nothing said in it yet, moves to the cloud:
+        // it could not run on this computer.
+        if (!localHelper && cloudOn()) {
+          for (const c of chats.values()) {
+            if (c.where !== "cloud" && (c.empty || chatHasEmptyView(c)) && !c.turnRunning && !c.queue.length) choosePlace(c, "cloud");
+          }
+        }
         if (!hostReady) showOnboarding();
         break;
       case "ready":
@@ -12509,7 +12519,7 @@
            active chat is empty; hidden once the conversation starts. -->
       <div id="chat-setup" class="chat-setup">
         <!-- Where the chat runs: this computer's helper or the cloud sandbox. -->
-        <button id="place-btn" class="place-btn" title="Where this chat runs">
+        <button id="place-btn" class="place-btn" title="Where this chat runs"${CLOUD_ONLY ? " hidden" : ""}>
           <span id="place-ic" class="place-ic" aria-hidden="true"></span>
           <span class="place-label">This computer</span>
         </button>
