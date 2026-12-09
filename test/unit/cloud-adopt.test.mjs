@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
-function load({ boxes, metadata = { lizardStudio: "host" }, config } = {}) {
+function load({ boxes, metadata = { lizardStudio: "host" }, config = { adoptHost: true } } = {}) {
   const store = { studioCloudAuth: { accessToken: "t" }, studioCloud: { user: { id: "u1" } } };
   const chrome = {
     storage: {
@@ -60,4 +60,10 @@ test("a sandbox without the host mark is never taken", async () => {
   const { cloud, calls } = load({ boxes: [{ id: "host-box", status: "running" }], metadata: { other: "thing" } });
   await assert.rejects(cloud._test.ensure({}), /size/i);
   assert.ok(!calls.includes("POST /api/sandboxes"));
+});
+
+test("a client whose app does not ask for it never looks for one", async () => {
+  const { cloud, calls } = load({ boxes: [{ id: "host-box", status: "running" }], config: {} });
+  await assert.rejects(cloud._test.ensure({}), /size/i);
+  assert.ok(!calls.includes("GET /api/projects/p1/sandboxes"));
 });

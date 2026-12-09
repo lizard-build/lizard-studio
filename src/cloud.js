@@ -317,6 +317,7 @@
   // The host sandbox this account already runs for this cloud (another browser, or the Mac app on
   // the same cloud), when this client has no record of one: use it, rather than make a second
   // sandbox that waits for the same volume. Found by the project's name and the sandbox's mark.
+  // Only for an app that asks for it (CONFIG.adoptHost: Lizard Bot on its owner's Studio cloud).
   const HOST_MARK = CONFIG.metadata || { lizardStudio: "host" };
   async function adoptHost() {
     const list = await api("GET", "/api/projects").catch(() => null);
@@ -501,7 +502,7 @@
     if (!auth?.accessToken) { setStatus({ phase: "signedOut" }); throw new CloudError("Sign in with Lizard to use the cloud.", "SIGNED_OUT"); }
     // No sandbox on record: the one this cloud already has, if any, before a size is asked for.
     let adopted = null;
-    if (!state.sandboxId) adopted = await adoptHost().catch(() => null);
+    if (!state.sandboxId && CONFIG.adoptHost) adopted = await adoptHost().catch(() => null);
     if (!state.size) { setStatus({ phase: "chooseSize", trial: state.trial }); throw new CloudError("Pick a sandbox size.", "CHOOSE_SIZE"); }
     // No plan or an unpaid invoice: nothing can start until it is sorted on lizard.build.
     if (!state.sandboxId && ["none", "pastDue"].includes(state.plan?.account)) {
