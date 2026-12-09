@@ -314,6 +314,31 @@
       throw e;
     }
   }
+  // The host sandbox this account already runs for this cloud (another browser, or the Mac app on
+  // the same cloud), when this client has no record of one: use it, rather than make a second
+  // sandbox that waits for the same volume. Found by the project's name and the sandbox's mark.
+  const HOST_MARK = CONFIG.metadata || { lizardStudio: "host" };
+  async function adoptHost() {
+    const list = await api("GET", "/api/projects").catch(() => null);
+    const projects = (Array.isArray(list) ? list : list?.projects || []).filter((p) => p.name === NAME
+      && (!state.user?.id || !p.ownerId || p.ownerId === state.user.id));
+    for (const p of projects) {
+      const boxes = await api("GET", `/api/projects/${p.id}/sandboxes`).catch(() => []);
+      for (const b of Array.isArray(boxes) ? boxes : boxes?.sandboxes || []) {
+        if (!["running", "paused", "pausing", "resuming"].includes(b.status)) continue;
+        const sb = await sandboxInfo(b.id).catch(() => null);
+        const meta = sb?.metadata || {};
+        if (!sb || !Object.entries(HOST_MARK).every(([k, v]) => meta[k] === v)) continue;
+        const wsId = p.workspaceId || p.workspace_id;
+        const all = await api("GET", "/api/workspaces").catch(() => []);
+        const ws = (Array.isArray(all) ? all : all?.workspaces || []).find((w) => w.id === wsId);
+        await saveState({ workspaceId: wsId, workspaceSlug: ws?.slug || state.workspaceSlug, projectId: p.id, projectSlug: p.slug || state.projectSlug,
+          sandboxId: sb.id, size: SIZES[sb.size] ? sb.size : state.size, bridgeKey: undefined, host: undefined });
+        return sb;
+      }
+    }
+    return null;
+  }
   async function createSandbox(projectId) {
     const size = SIZES[state.size] ? state.size : DEFAULT_SIZE;
     const image = CONFIG.image ? await CONFIG.image(api).catch(() => null) : null;
@@ -474,6 +499,9 @@
   async function doEnsure({ setup = false } = {}) {
     await ready;
     if (!auth?.accessToken) { setStatus({ phase: "signedOut" }); throw new CloudError("Sign in with Lizard to use the cloud.", "SIGNED_OUT"); }
+    // No sandbox on record: the one this cloud already has, if any, before a size is asked for.
+    let adopted = null;
+    if (!state.sandboxId) adopted = await adoptHost().catch(() => null);
     if (!state.size) { setStatus({ phase: "chooseSize", trial: state.trial }); throw new CloudError("Pick a sandbox size.", "CHOOSE_SIZE"); }
     // No plan or an unpaid invoice: nothing can start until it is sorted on lizard.build.
     if (!state.sandboxId && ["none", "pastDue"].includes(state.plan?.account)) {
@@ -491,7 +519,8 @@
       { name: HOST_LABEL, value: "", state: "wait" },
     ];
     const known = state.sandboxId && state.projectId;
-    let sb = known ? await sandboxInfo(state.sandboxId) : null;
+    let sb = adopted || (known ? await sandboxInfo(state.sandboxId) : null);
+    if (adopted) setup = true;
     if (!sb) {
       step(steps, "Workspace and project", null, "run");
       const ws = await ensureWorkspace();
