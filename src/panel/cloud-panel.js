@@ -94,7 +94,9 @@
   try {
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area === "local" && changes[STATE_KEY]) {
-        state = changes[STATE_KEY].newValue || {};
+        // The saved state has no sizes or region (only the worker's answer does): keep them, or
+        // the size picker and Settings → Cloud lose their numbers on the next save.
+        state = { sizes: state.sizes, defaultSize: state.defaultSize, region: state.region, ...(changes[STATE_KEY].newValue || {}) };
         rerender();
       }
       if (area === "local" && changes[AUTH_KEY]) { signedIn = !!changes[AUTH_KEY].newValue?.accessToken; rerender(); }
@@ -137,6 +139,9 @@
   const sizeInfo = (id) => (state.sizes || {})[id] || { label: id, cpus: "", memoryGb: "", perHour: 0 };
   const sizeSpec = (id) => { const z = sizeInfo(id); return `${z.cpus} vCPU · ${z.memoryGb} GB`; };
   const price = (id) => { const p = sizeInfo(id).perHour; return p ? `$${p >= 0.1 ? p.toFixed(2) : p.toFixed(3)}/h` : ""; };
+  // An app whose chats all run in its cloud (cloud.js __STUDIO_CLOUD__.cloudOnly, Lizard Bot):
+  // nothing to install on this computer, so the cloud's screens show even before sign-in.
+  const CLOUD_ONLY = !!globalThis.__STUDIO_CLOUD__?.cloudOnly;
   const dashboardURL = () => state.workspaceSlug && state.projectSlug ? `https://lizard.build/${state.workspaceSlug}/${state.projectSlug}` : "https://lizard.build";
 
   // ---- busy buttons and errors -----------------------------------------------------
@@ -300,9 +305,6 @@
   // this computer has no helper and the user signed in with Lizard (the cloud is the host then);
   // otherwise it is the install screen, with the cloud offered next to it.
   let obLocal = null;
-  // An app whose chats all run in its cloud (cloud.js __STUDIO_CLOUD__.cloudOnly, Lizard Bot):
-  // nothing to install on this computer, so the cloud's screens show even before sign-in.
-  const CLOUD_ONLY = !!globalThis.__STUDIO_CLOUD__?.cloudOnly;
   function showOnboarding(root, { localHelper = true, onLocal = null } = {}) {
     obRoot = root;
     if (!CLOUD_ONLY && (!signedIn || localHelper)) {
@@ -423,12 +425,14 @@
       return;
     }
 
-    const where = section("Cloud chats");
-    where.appendChild(h("p", "cloud-sub", "Cloud chats sit in the same list as chats on this computer. To run a chat in the cloud, pick a folder under \u201cIn the cloud\u201d in its folder menu."));
+    if (!CLOUD_ONLY) {
+      const where = section("Cloud chats");
+      where.appendChild(h("p", "cloud-sub", "Cloud chats sit in the same list as chats on this computer. To run a chat in the cloud, pick a folder under \u201cIn the cloud\u201d in its folder menu."));
+    }
 
     const acct = section("Account");
     kv(acct, "Signed in as", state.user?.username || "Lizard account");
-    const link = h("a", "cloud-a", "Lizard Studio");
+    const link = h("a", "cloud-a", globalThis.__STUDIO_CLOUD__?.name || "Lizard Studio");
     link.href = dashboardURL(); link.target = "_blank"; link.rel = "noopener noreferrer";
     link.insertAdjacentHTML("beforeend", " " + I("window-open", 12));
     kv(acct, "Workspace", link);
@@ -478,7 +482,7 @@
     sb.appendChild(acts);
 
     const br = section("Browser");
-    toggle(br, "Cloud chats can use this browser", "Read pages, click and type in your tabs. Off: browser tools answer with an error.",
+    toggle(br, globalThis.__STUDIO_CLOUD__?.browserLabel || "Cloud chats can use this browser", "Read pages, click and type in your tabs. Off: browser tools answer with an error.",
       state.browserAccess !== false, (on) => run("browserAccess", { on }));
 
     const del = section("Sign out or delete");
