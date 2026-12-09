@@ -674,10 +674,9 @@
     return port;
   }
   const idleMinutes = () => (Number.isFinite(state.idleMinutes) ? state.idleMinutes : 30);
-  // One cloud used from two apps (Lizard Bot on its owner's Studio cloud): each adds the chats
-  // made in the other to its history. The app says so in its config, the bridge once Bot has
-  // used the cloud (cloudHello.shared).
-  const syncsChats = (hello) => !!(CONFIG.syncChats || hello?.shared);
+  // A host several apps use at once (Lizard Bot's: the Mac app and phones) says `shared` in its
+  // cloudHello: each app adds the chats made on the others to its history (cloudSessions).
+  const syncsChats = (hello) => !!hello?.shared;
   // Failures worth retrying without telling the user (cloudPort), and how many in a row so far.
   const TRANSIENT = new Set(["NETWORK", "BRIDGE_UNREACHABLE"]);
   let transientFails = 0;

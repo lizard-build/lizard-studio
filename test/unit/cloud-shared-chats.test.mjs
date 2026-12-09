@@ -1,5 +1,5 @@
-// One cloud used from Lizard Studio and Lizard Bot: each side adds the chats made in the other
-// to its history (cloudSessions, bridge v7), once each (2026-12-09).
+// A host several apps use at once (Lizard Bot's: the Mac app and phones) says `shared`: each app
+// adds the chats made on the others to its history (cloudSessions), once each (2026-12-09).
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
