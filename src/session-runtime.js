@@ -87,9 +87,9 @@ globalThis.createStudioSessions = function ({ chrome, createBrowser, activity, p
     activity([...runtimes.values()].reduce((n, r) => n + count(r), 0));
   }
   diagnose(null, "worker-start");
-  // The cloud's past chats (cloudSessions, bridge v7) that this side has no record of, such as
-  // the ones made in Lizard Bot on the same cloud: added to the history once each, so one the
-  // user removes stays removed. A chat already listed moves up when the other side used it.
+  // The host's past chats (cloudSessions, from a host that says `shared`) that this app has no
+  // record of, such as the ones made in another app on the same host: added to the history once
+  // each, so one the user removes stays removed. A chat already listed moves up when used elsewhere.
   const SEEN_KEY = "studioCloudSessionsSeen";
   function addCloudSessions(list) {
     if (!prefsStore || !Array.isArray(list)) return;
