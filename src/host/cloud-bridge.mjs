@@ -37,9 +37,7 @@ import net from "node:net";
 // 5: takes moved chats up to 6 GB packed (5 GB of files, which footage hardly shrinks).
 // 6: knows Lizard Bot, the Mac app (client "mac"); answers its `mac_*` ops itself
 //    when the browser holds the bridge instead.
-// 7: lists the sandbox's past chats (cloudSessions); cloudHello says `shared` once Lizard Bot has
-//    used this cloud, so the browser adds the chats made there to its history too.
-export const BRIDGE_VERSION = 7;
+export const BRIDGE_VERSION = 6;
 const PORT = Number(process.env.LIZARD_STUDIO_BRIDGE_PORT || 8789);
 const HOST_DIR = process.env.LIZARD_STUDIO_HOST_DIR || dirname(fileURLToPath(import.meta.url));
 const STUDIO_DIR = process.env.LIZARD_STUDIO_CLOUD_DIR || (existsSync("/workspace") ? "/workspace/.studio" : join(homedir(), ".lizard-studio-cloud"));
@@ -76,7 +74,6 @@ function config() {
     sandboxId: typeof c.sandboxId === "string" ? c.sandboxId : "",
     api: typeof c.api === "string" && /^https:\/\//.test(c.api) ? c.api.replace(/\/$/, "") : "https://lizard.build",
     idleMinutes: Number.isFinite(c.idleMinutes) && c.idleMinutes >= 0 ? c.idleMinutes : 30,
-    sharedWithMac: c.sharedWithMac === true,
   };
 }
 function setConfig(patch) {
@@ -619,97 +616,6 @@ function disk() {
     return { path: WORKSPACE, used, total: s.blocks * s.bsize, pct: used + avail ? Math.round((100 * used) / (used + avail)) : 0 };
   } catch { return null; }
 }
-// ---- past chats -------------------------------------------------------------------
-// Every conversation this sandbox's agents keep on disk, newest first, for a client that has no
-// record of them (another browser, the Mac app on the same cloud): Claude Code's session files
-// and Codex's rollouts. Only each file's head is read: its folder, and its first real prompt as
-// the title. The client shows them in its history; opening one reads the transcript as usual.
-const SESSIONS_MAX = 300;
-const HEAD_BYTES = 64 * 1024;
-function readHead(file) {
-  let fd = null;
-  try {
-    fd = openSync(file, "r");
-    const buf = Buffer.alloc(HEAD_BYTES);
-    const n = readSync(fd, buf, 0, HEAD_BYTES, 0);
-    const text = buf.subarray(0, n).toString("utf8");
-    // A line cut at the buffer's end is not JSON: drop it.
-    return (n === HEAD_BYTES ? text.slice(0, text.lastIndexOf("\n")) : text).split("\n");
-  } catch { return []; }
-  finally { if (fd != null) try { closeSync(fd); } catch {} }
-}
-// The panel wraps context it adds to a prompt (open tabs, selections) in these marks (chat.js
-// CTX_MARK_START / CTX_MARK_END): not the user's words.
-const CTX_MARK_RE = /\u200b\u200b\u200b[\s\S]*?\u200c\u200c\u200c\n*/g;
-function promptTitle(text) {
-  const t = String(text || "").replace(CTX_MARK_RE, " ").replace(/<([a-z][a-z_-]*)>[\s\S]*?<\/\1>/g, " ").replace(/\s+/g, " ").trim();
-  if (!t || /^\/(usage|usage-credits|extra-usage|clear|compact)\b/.test(t) || t.startsWith("Caveat:")) return "";
-  return t.length > 80 ? t.slice(0, 79).trimEnd() + "…" : t;
-}
-function claudeSessions(out) {
-  const root = join(homedir(), ".claude", "projects");
-  let dirs = [];
-  try { dirs = readdirSync(root); } catch { return; }
-  for (const dir of dirs) {
-    let files = [];
-    try { files = readdirSync(join(root, dir)).filter((f) => f.endsWith(".jsonl")); } catch { continue; }
-    for (const f of files) {
-      const file = join(root, dir, f);
-      let st;
-      try { st = statSync(file); } catch { continue; }
-      if (!st.isFile() || st.size === 0) continue;
-      let cwd = "", title = "", sidechain = false;
-      for (const line of readHead(file)) {
-        let o;
-        try { o = JSON.parse(line); } catch { continue; }
-        if (o.isSidechain) { sidechain = true; break; }
-        if (!cwd && typeof o.cwd === "string") cwd = o.cwd;
-        if (!title && o.type === "user" && !o.isMeta) {
-          const c = o.message?.content;
-          title = promptTitle(typeof c === "string" ? c : Array.isArray(c) ? c.filter((b) => b?.type === "text").map((b) => b.text).join(" ") : "");
-        }
-        if (cwd && title) break;
-      }
-      if (sidechain || !title || !cwd) continue;
-      out.push({ agent: "claude", sessionId: f.slice(0, -6), cwd, title, updatedAt: Math.round(st.mtimeMs) });
-    }
-  }
-}
-function codexSessions(out) {
-  const root = join(process.env.CODEX_HOME || join(homedir(), ".codex"), "sessions");
-  const walk = (dir, depth) => {
-    let names = [];
-    try { names = readdirSync(dir); } catch { return; }
-    for (const name of names) {
-      const path = join(dir, name);
-      if (depth < 3) { walk(path, depth + 1); continue; }
-      if (!/^rollout-.*\.jsonl$/.test(name)) continue;
-      let st;
-      try { st = statSync(path); } catch { continue; }
-      let id = "", cwd = "", title = "";
-      for (const line of readHead(path)) {
-        let o;
-        try { o = JSON.parse(line); } catch { continue; }
-        const p = o.payload || {};
-        if (o.type === "session_meta") { id = p.id || id; cwd = p.cwd || cwd; }
-        if (!title && o.type === "response_item" && p.type === "message" && p.role === "user") {
-          title = promptTitle((p.content || []).filter((b) => b?.type === "input_text").map((b) => b.text).join(" "));
-        }
-        if (id && cwd && title) break;
-      }
-      if (id && cwd && title) out.push({ agent: "codex", sessionId: id, cwd, title, updatedAt: Math.round(st.mtimeMs) });
-    }
-  };
-  walk(root, 0);
-}
-function listSessions() {
-  const out = [];
-  claudeSessions(out);
-  codexSessions(out);
-  out.sort((a, b) => b.updatedAt - a.updatedAt);
-  return out.slice(0, SESSIONS_MAX);
-}
-
 async function sandboxLoad() {
   return { cores: cpus().length, cpu: await cpuBusy(), load: loadavg()[0], mem: memory(), disk: disk() };
 }
@@ -822,9 +728,8 @@ function openPeer(ws, client) {
       case "cloudHello":
         // Lizard Bot says so; the extension sends no client.
         if (msg.client === "mac") p.client = "mac";
-        if (p.client === "mac" && !config().sharedWithMac) setConfig({ sharedWithMac: true });
         p.send(JSON.stringify({ type: "cloudHello", bridgeVersion: BRIDGE_VERSION, sandboxId: config().sandboxId,
-          idleMinutes: config().idleMinutes, shared: config().sharedWithMac, chats: chatsView(), now: Date.now() }));
+          idleMinutes: config().idleMinutes, chats: chatsView(), now: Date.now() }));
         return;
       case "cloudConfig":
         if (Number.isFinite(msg.idleMinutes) && msg.idleMinutes >= 0 && msg.idleMinutes <= 24 * 60) setConfig({ idleMinutes: msg.idleMinutes });
@@ -857,9 +762,6 @@ function openPeer(ws, client) {
       case "cloudMoveIn":
         // Unpacking a big folder takes a while: answer whichever connection holds the bridge then.
         moveIn(msg, (result) => { const to = p.open ? p : peer; to?.send(JSON.stringify({ type: "cloudDone", reqId: msg.reqId, ...result })); });
-        return;
-      case "cloudSessions":
-        p.send(JSON.stringify({ type: "cloudSessions", reqId: msg.reqId, sessions: listSessions() }));
         return;
       case "cloudStats":
         sandboxLoad().then(

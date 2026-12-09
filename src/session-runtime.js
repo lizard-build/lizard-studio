@@ -87,32 +87,6 @@ globalThis.createStudioSessions = function ({ chrome, createBrowser, activity, p
     activity([...runtimes.values()].reduce((n, r) => n + count(r), 0));
   }
   diagnose(null, "worker-start");
-  // The cloud's past chats (cloudSessions, bridge v7) that this side has no record of, such as
-  // the ones made in Lizard Bot on the same cloud: added to the history once each, so one the
-  // user removes stays removed. A chat already listed moves up when the other side used it.
-  const SEEN_KEY = "studioCloudSessionsSeen";
-  function addCloudSessions(list) {
-    if (!prefsStore || !Array.isArray(list)) return;
-    chrome.storage.local.get([SEEN_KEY], (data) => {
-      const seen = new Set(Array.isArray(data?.[SEEN_KEY]) ? data[SEEN_KEY] : []);
-      prefsStore.update((prefs) => {
-        const history = [...(prefs.history || [])];
-        const known = new Set([...(prefs.tabs || []), ...history].map((t) => t.sessionId).filter(Boolean));
-        for (const s of list) {
-          if (!s || typeof s.sessionId !== "string" || !s.sessionId) continue;
-          const i = history.findIndex((h) => h.sessionId === s.sessionId);
-          if (i >= 0) { if ((s.updatedAt || 0) > (history[i].ts || 0)) history[i] = { ...history[i], ts: s.updatedAt }; continue; }
-          if (known.has(s.sessionId) || seen.has(s.sessionId)) continue;
-          history.push({ id: "cloud-" + s.sessionId, title: String(s.title || ""), where: "cloud", cwd: s.cwd || null,
-            harness: s.agent === "codex" ? "codex" : "claude", sessionId: s.sessionId, ts: s.updatedAt || Date.now() });
-        }
-        return { ...prefs, history };
-      }).then(() => {
-        for (const s of list) if (typeof s?.sessionId === "string" && s.sessionId) seen.add(s.sessionId);
-        chrome.storage.local.set({ [SEEN_KEY]: [...seen].slice(-3000) });
-      }).catch((error) => console.error("[Studio] Cloud chats", error));
-    });
-  }
   function remember(r) {
     // Hosts save transcripts. Persist the thread id as soon as it arrives, even
     // when the panel closed before the first reply. Do not rewrite UI drafts.
@@ -243,9 +217,7 @@ globalThis.createStudioSessions = function ({ chrome, createBrowser, activity, p
     if (msg.type === "cloudHello") {
       // Chats whose turn ended while this browser was away get the unread mark.
       for (const id of globalThis.StudioCloud?.finishedWhileAway(msg) || []) resultStatus(id, true);
-      if (globalThis.StudioCloud?.syncsChats?.(msg)) send(r.native, { type: "cloudSessions", reqId: "sync-" + Date.now(), where: "cloud" });
     }
-    if (msg.type === "cloudSessions") { addCloudSessions(msg.sessions); return; }
     if (msg.type === "browser" && (msg.where === "cloud" || r.native.cloud && !r.native.composite) && globalThis.StudioCloud && !globalThis.StudioCloud.browserAllowed()) {
       send(r.native, { type: "browserResult", bid: msg.bid, ok: false,
         error: "The user turned off browser access for cloud chats (Lizard Studio Settings → Cloud). Ask them to turn it on, or work without the browser." });
