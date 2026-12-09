@@ -1,6 +1,6 @@
 {
   "name": "@lizard-build/lizard-studio-host",
-  "version": "1.0.86",
+  "version": "1.0.87",
   "description": "Host for Claude Code and ChatGPT in the Lizard Studio browser extension, on this computer or in a Lizard sandbox.",
   "type": "module",
   "author": "Dragon Labs LLC",
