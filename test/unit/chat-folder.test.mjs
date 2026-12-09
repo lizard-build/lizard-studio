@@ -13,7 +13,7 @@ function setup(harness = "codex") {
     queue: [], diffCollapsedFiles: new Set(), messagesEl: node(), draft: "" };
   const old = { ...chat, id: "old", cwd: "/pro19-server-20261005", messagesEl: node() };
   const scope = {
-    lastCwd: null, lastCloudCwd: null, lastWhere: "local", localHelper: true, wantLocalInstall: false, cloudGate: null, home: "/home/user", lastHarness: harness, DEFAULT_HARNESS: "claude", DEFAULT_EFFORT: "high",
+    lastCwd: null, lastCloudCwd: null, lastWhere: "local", localHelper: true, CLOUD_ONLY: false, wantLocalInstall: false, cloudGate: null, home: "/home/user", lastHarness: harness, DEFAULT_HARNESS: "claude", DEFAULT_EFFORT: "high",
     mounted: true, applyingSharedPrefs: false, activeId: chat.id, composerChatId: chat.id,
     chats: new Map([[chat.id, chat], [old.id, old]]), order: [chat.id, old.id], history: [],
     els: { input: { value: "" }, stack: { appendChild() {} } },
@@ -117,4 +117,14 @@ test("reopening loads the saved folder independently of the active chat and harn
   assert.equal(loaded, true);
   assert.equal(reopened.scope.defaultCwd(), "/lizard");
   assert.equal(reopened.scope.lastHarness, "claude");
+});
+
+test("a chat nothing was said in moves to the cloud once this computer has no helper", () => {
+  const { scope, chat } = setup("claude");
+  Object.assign(scope, { StudioCloudPanel: { isCloud: () => true, onHostMessage() {} }, hostReady: true, connected: false, showOnboarding() {} });
+  vm.runInContext(section("  function choosePlace(", "  // Moves a chat with a conversation"), scope);
+  scope.onHostMessage({ type: "hostPlaces", local: false, cloud: true });
+  assert.equal(chat.where, "cloud");
+  assert.equal(chat.cwd, "/workspace");
+  assert.equal(scope.localHelper, false);
 });

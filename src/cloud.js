@@ -13,11 +13,20 @@
   const API = "https://lizard.build";
   const CLIENT_ID = "https://lizard.build/studio/oauth/client.json";
   const REGION = "us-east-1";
-  const NAME = globalThis.__STUDIO_CLOUD_NAME__ || "Lizard Studio";
-  const VOLUME = "studio-data";
+  // Another app on this panel runs its own cloud with it (Lizard Bot, the Mac app): it sets
+  // globalThis.__STUDIO_CLOUD__ before this file loads. Unset, everything is Lizard Studio's.
+  //   name, volume       workspace and project name, volume name
+  //   image(api)         async, the create body's image: { template } or { snapshotId }
+  //   setupScript(id, api, call)  async, the script that installs and starts its host (@@KEY@@)
+  //   bridgePort, bridgePath, client, hostLabel, metadata
+  const CONFIG = globalThis.__STUDIO_CLOUD__ || {};
+  const NAME = CONFIG.name || globalThis.__STUDIO_CLOUD_NAME__ || "Lizard Studio";
+  const VOLUME = CONFIG.volume || "studio-data";
   const VOLUME_GB = 50;
   const TEMPLATE = "claude";
-  const BRIDGE_PORT = 8789;
+  const BRIDGE_PORT = CONFIG.bridgePort || 8789;
+  const BRIDGE_PATH = CONFIG.bridgePath || "/studio";
+  const HOST_LABEL = CONFIG.hostLabel || "Studio host";
   const LIFETIME_MS = 2 * 3600 * 1000;
   const PING_MS = 20000;
   // A bridge takes the WebSocket in well under a second. Left alone, Chrome waits 4 minutes for a
@@ -306,8 +315,9 @@
   }
   async function createSandbox(projectId) {
     const size = SIZES[state.size] ? state.size : DEFAULT_SIZE;
-    const body = { projectId, template: TEMPLATE, size, region: REGION, timeoutMs: LIFETIME_MS, onTimeout: "pause",
-      volumeName: VOLUME, withSessionKey: true, metadata: { lizardStudio: "host" } };
+    const image = CONFIG.image ? await CONFIG.image(api).catch(() => null) : null;
+    const body = { projectId, ...(image || { template: TEMPLATE }), size, region: REGION, timeoutMs: LIFETIME_MS, onTimeout: "pause",
+      volumeName: VOLUME, withSessionKey: true, metadata: CONFIG.metadata || { lizardStudio: "host" } };
     const until = Date.now() + 7 * 60 * 1000;
     for (;;) {
       try {
@@ -317,6 +327,9 @@
       } catch (e) {
         // A volume stays attached a few minutes after its sandbox is gone; the platform frees it.
         if (e.code === "volume_attached" && Date.now() < until) { await sleep(15000); continue; }
+        // Lizard gives a sandbox its own key only for a sign-in that is not an OAuth app's, and
+        // this sign-in is one: start without it (the host then keeps no lifetime of its own).
+        if (e.code === "SESSION_REQUIRED" && body.withSessionKey) { delete body.withSessionKey; continue; }
         if (e.code === "TRIAL_SANDBOX_SIZE" || e.code === "TRIAL_ON_TIMEOUT_PAUSE") {
           readPlan().catch(() => {});
           throw new CloudError("This size needs Lizard Pro. Pick Small, or start Pro on lizard.build.", "NEEDS_PRO", e.status);
@@ -433,7 +446,8 @@
       'curl -fsSL --retry 3 -m 120 "$u" | tar xz -C "$t"',
       `STUDIO_HOST_PKG="$t/package" bash "$t/package/src/host/cloud-setup.sh" ensure '${id}' '${API}'`,
     ].join("\n");
-    const out = await exec(id, globalThis.__STUDIO_SETUP_SCRIPT__ ? await globalThis.__STUDIO_SETUP_SCRIPT__(id, API, api) : script, 300);
+    const custom = CONFIG.setupScript || globalThis.__STUDIO_SETUP_SCRIPT__;
+    const out = await exec(id, custom ? await custom(id, API, api) : script, 300);
     const key = /@@KEY@@([A-Za-z0-9_-]+)/.exec(out)?.[1];
     if (!key) throw new CloudError("The sandbox didn't report its bridge key.", "SETUP_FAILED");
     const hostVersion = /@@HOST@@(\S+)/.exec(out)?.[1] || "";
@@ -447,7 +461,8 @@
     await saveState({ host: { hostname, token } });
     return { hostname, token };
   }
-  const bridgeURL = () => `wss://${state.host.hostname}/studio?k=${encodeURIComponent(state.bridgeKey)}&lizard_token=${encodeURIComponent(state.host.token || "")}`;
+  const bridgeURL = () => `wss://${state.host.hostname}${BRIDGE_PATH}?k=${encodeURIComponent(state.bridgeKey)}&lizard_token=${encodeURIComponent(state.host.token || "")}`
+    + (CONFIG.client ? `&client=${encodeURIComponent(CONFIG.client)}` : "");
 
   // Makes sure the sandbox runs and the bridge answers; returns the bridge's URL.
   let ensuring = null;
@@ -472,7 +487,7 @@
       { name: "Workspace and project", value: NAME, state: "wait" },
       { name: "Persistent volume", value: `${VOLUME_GB} GB`, state: "wait" },
       { name: "Sandbox", value: `${SIZES[state.size]?.label || "Big"} · ${REGION}`, state: "wait" },
-      { name: "Studio host", value: "", state: "wait" },
+      { name: HOST_LABEL, value: "", state: "wait" },
     ];
     const known = state.sandboxId && state.projectId;
     let sb = known ? await sandboxInfo(state.sandboxId) : null;
@@ -518,13 +533,13 @@
     }
     step(steps, "Sandbox", null, "done");
     if (setup || !state.bridgeKey) {
-      step(steps, "Studio host", null, "run");
+      step(steps, HOST_LABEL, null, "run");
       await runSetup(sb.id);
     }
     const exposed = (sb.exposedPorts || []).some((p) => Number(p?.port ?? p) === BRIDGE_PORT);
     if (!exposed || !state.host?.hostname) await exposeBridge(sb.id);
     else if (sb.accessToken && state.host.token !== sb.accessToken) await saveState({ host: { ...state.host, token: sb.accessToken } });
-    step(steps, "Studio host", state.hostVersion || "", "done");
+    step(steps, HOST_LABEL, state.hostVersion || "", "done");
     // The agent logins connected on the project's Agents page sign in the sandbox's agents
     // (POST /api/studio/agent-env; the host reads the file at each start). Every connect
     // refreshes it, so a login connected or removed there counts from the next one.
