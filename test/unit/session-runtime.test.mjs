@@ -565,6 +565,26 @@ test("a cloud that connects after this computer restored hands its chats over on
   assert.equal(handed.at(-1).type, "backgroundRestoreEnd");
 });
 
+test("a chat started while the cloud wakes keeps its view when the cloud restores", async () => {
+  const r = runtime(), p = r.panel();
+  await r.settle();
+  // The sandbox slept: the first message starts the chat and wakes it.
+  p.emit({ type: "start", agent: "claude", id: "new", where: "cloud", cwd: "/workspace" });
+  p.emit({ type: "prompt", agent: "claude", id: "new", text: "hi" });
+  const before = p.sent.length;
+  r.native[0].emit({ type: "daemonSnapshot", where: "cloud", sessions: [{ id: "old", agent: "claude", spec: { cwd: "/workspace" },
+    started: true, running: false, submitted: true, sessionId: "s-old" }] });
+  r.native[0].emit({ type: "cloudRestoreDone", where: "cloud" });
+  const restore = p.sent.slice(before).find((m) => m.type === "backgroundRestoreStart");
+  assert.deepEqual(restore.sessions.map((s) => s.id), ["old"], "only the cloud's own chats are handed over");
+  // The bridge drops and comes back: the panel's view of that chat is stale now, so it is restored.
+  r.native[0].emit({ type: "exit", id: "new", where: "cloud", code: 1 });
+  const again = p.sent.length;
+  r.native[0].emit({ type: "cloudRestoreDone", where: "cloud" });
+  const later = p.sent.slice(again).find((m) => m.type === "backgroundRestoreStart");
+  assert.deepEqual(later.sessions.map((s) => s.id).sort(), ["new", "old"]);
+});
+
 test("an agent leaving one host leaves the other host's chats alone", async () => {
   const r = runtime(), p = r.panel();
   await r.settle();
