@@ -1615,6 +1615,9 @@
   function setUnreadResults(ids) {
     const next = new Set(ids);
     if (next.size === workerUnread.size && [...next].every((id) => workerUnread.has(id))) return;
+    // A result the worker dropped was read (here, in another view, or on another device that
+    // shares the host): this panel's own mark goes with it.
+    for (const id of workerUnread) if (!next.has(id) && chats.get(id)) chats.get(id).unseen = false;
     workerUnread = next;
     updateTabDots();
   }
