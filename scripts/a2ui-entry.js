@@ -33,10 +33,11 @@ const TICK = `
     border: 1px solid rgba(255, 255, 255, 0.24); background: transparent;
     border-radius: 4px; cursor: pointer; transition: background 0.15s, border-color 0.15s;
   }
-  input[type="radio"] { border-radius: 50%; }
+  input[type="radio"] { border-radius: 50%; box-sizing: border-box; }
   input[type="checkbox"]:hover, input[type="radio"]:hover { border-color: var(--text-secondary, #858b94); }
   input[type="checkbox"]:checked { background: #fff ${CHECK_SVG} center / 12px no-repeat; border-color: #fff; }
-  input[type="radio"]:checked { border-color: #fff; background: radial-gradient(circle, #fff 0 4px, transparent 4.5px); }
+  /* A thick white border around a dark centre: crisp at any zoom, unlike a gradient dot. */
+  input[type="radio"]:checked { border: 5px solid #fff; background: #0a0a0a; }
   input:focus-visible { outline: 2px solid rgba(255, 255, 255, 0.5); outline-offset: 2px; }`;
 
 const STYLES = {
