@@ -227,9 +227,11 @@ globalThis.createStudioSessions = function ({ chrome, createBrowser, activity, p
       return;
     }
     if (msg.type === "cloudRestoreDone") {
-      // The cloud's chats as the bridge restored them, for panels already open.
+      // The cloud's chats as the bridge restored them, for panels already open. Not a chat a
+      // panel started while the cloud woke: the panel already shows it, and a restore would
+      // swap its view for an empty one (the first message gone, no session yet to reload).
       if (!r.restored) return;
-      const cloudSessions = [...r.sessions.values()].filter((s) => s.where === "cloud");
+      const cloudSessions = [...r.sessions.values()].filter((s) => s.where === "cloud" && !s.startedByPanel);
       if (!cloudSessions.length) return;
       for (const panel of panels()) {
         for (const s of cloudSessions) if (!s.controller) { s.controller = panel; }
@@ -322,7 +324,7 @@ globalThis.createStudioSessions = function ({ chrome, createBrowser, activity, p
         s.running = false;
         s.failed = !!msg.data?.is_error || msg.type === "exit" || msg.type === "interrupted";
         s.permissions.clear();
-        if (msg.type === "exit") { s.started = false; s.pendingPrompts.clear(); }
+        if (msg.type === "exit") { s.started = false; s.startedByPanel = false; s.pendingPrompts.clear(); }
         if (!r.panels.size) remember(r);
       }
     }
@@ -331,7 +333,7 @@ globalThis.createStudioSessions = function ({ chrome, createBrowser, activity, p
       r.ready.set("agentReady" + msg.agent, { type: "agentReady", agent: msg.agent, ok: false });
       // Only the chats of the host whose agent went (this computer or the cloud).
       for (const item of r.sessions.values()) if (item.agent === msg.agent && (item.where || "local") === (msg.where || "local")) {
-        item.running = false; item.started = false; item.failed = true; item.permissions.clear(); item.pendingPrompts.clear();
+        item.running = false; item.started = false; item.startedByPanel = false; item.failed = true; item.permissions.clear(); item.pendingPrompts.clear();
       }
     }
     // A late cloud replays its chats before cloudRestoreDone, which hands them over at once.
@@ -448,6 +450,7 @@ globalThis.createStudioSessions = function ({ chrome, createBrowser, activity, p
       if (msg.type === "start" || msg.type === "restartSession") {
         s.spec = { ...msg }; s.agent = msg.agent || s.agent; s.where = msg.where || s.where || "local";
         s.started = true; s.running = false; s.turnStartedAt = 0; s.failed = false; s.permissions.clear();
+        s.startedByPanel = true;
         s.sessionId = msg.resume || null;
         // A resumed thread already has history, even before another prompt.
         s.submitted = !!msg.resume;
