@@ -21,23 +21,24 @@ import { ICONS } from "./icons.js";
 const LABEL = "font-size: 12px; line-height: 16px; font-weight: 500; color: var(--text-secondary, #858b94);";
 const FIELD = `
   box-sizing: border-box; width: 100%; min-height: 32px; padding: 6px 10px;
-  border-radius: 8px; border: 1px solid var(--border-primary, #2e2e2e);
-  background: rgba(255, 255, 255, 0.04); color: var(--text-primary, #e9edf4);
+  border-radius: 8px; border: 1px solid transparent;
+  background: rgba(255, 255, 255, 0.06); color: var(--text-primary, #e9edf4);
   font: inherit; font-size: 14px; line-height: 20px; outline: none; transition: border-color 0.15s;
   color-scheme: dark;`;
-const CHECK_SVG = "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-7' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E\")";
+const CHECK_SVG = "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-7' fill='none' stroke='%230a0a0a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E\")";
 // The site's Checkbox (lizard-client src/components/ui/Checkbox.tsx); radios are its round twin.
 const TICK = `
   input[type="checkbox"], input[type="radio"] {
     appearance: none; -webkit-appearance: none; margin: 0; flex: 0 0 auto; width: 16px; height: 16px;
-    border: 1px solid var(--border-primary, #2e2e2e); background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.24); background: transparent;
     border-radius: 4px; cursor: pointer; transition: background 0.15s, border-color 0.15s;
   }
-  input[type="radio"] { border-radius: 50%; }
+  input[type="radio"] { border-radius: 50%; box-sizing: border-box; }
   input[type="checkbox"]:hover, input[type="radio"]:hover { border-color: var(--text-secondary, #858b94); }
-  input[type="checkbox"]:checked { background: #10b981 ${CHECK_SVG} center / 12px no-repeat; border-color: #10b981; }
-  input[type="radio"]:checked { border-color: #10b981; background: radial-gradient(circle, #10b981 0 4px, transparent 4.5px); }
-  input:focus-visible { outline: 2px solid rgba(16, 185, 129, 0.5); outline-offset: 2px; }`;
+  input[type="checkbox"]:checked { background: #fff ${CHECK_SVG} center / 12px no-repeat; border-color: #fff; }
+  /* A thick white border around a dark centre: crisp at any zoom, unlike a gradient dot. */
+  input[type="radio"]:checked { border: 5px solid #fff; background: #0a0a0a; }
+  input:focus-visible { outline: 2px solid rgba(255, 255, 255, 0.5); outline-offset: 2px; }`;
 
 const STYLES = {
   Text: `
@@ -51,8 +52,10 @@ const STYLES = {
     .a2ui-text h5, .a2ui-text h6 { font-size: 12px; line-height: 18px; font-weight: 600; color: var(--text-primary, #e9edf4); }
     .a2ui-text.a2ui-text-caption, .a2ui-text-caption p { font-size: 12px; line-height: 18px; font-weight: 500; font-style: normal; color: var(--text-secondary, #858b94); }
     .a2ui-text em { font-style: normal; }
-    .a2ui-text a { color: #10b981; text-decoration: none; }
-    .a2ui-text code { font: inherit; }`,
+    .a2ui-text a { color: var(--text-primary, #e9edf4); text-decoration: underline; text-underline-offset: 2px; text-decoration-color: rgba(255, 255, 255, 0.4); }
+    .a2ui-text code { font: inherit; }
+    /* Text that starts with "4. " or "- " comes out as a list: keep it on the block's left edge. */
+    .a2ui-text ol, .a2ui-text ul { margin: 0; padding: 0; list-style-position: inside; }`,
   TextField: `
     label { ${LABEL} }
     .a2ui-textfield { ${FIELD} }
@@ -93,13 +96,13 @@ const STYLES = {
     .a2ui-button:active:not(:disabled) { transform: scale(0.97); }
     .a2ui-button:disabled { opacity: 0.5; cursor: not-allowed; }
     .a2ui-button .a2ui-text, .a2ui-button p { font-weight: 600; }
-    .a2ui-button.a2ui-button-primary { background: rgba(16, 185, 129, 0.5); border-color: #10b981; color: #fff; --_a2ui-text-color: #fff; }
-    .a2ui-button.a2ui-button-primary:hover:not(:disabled) { background: #10b981; }
+    .a2ui-button.a2ui-button-primary { background: #fff; color: #0a0a0a; --_a2ui-text-color: #0a0a0a; }
+    .a2ui-button.a2ui-button-primary:hover:not(:disabled) { background: #e6e6e6; }
     .a2ui-button.a2ui-button-default { background: var(--control-secondary, #2e2e2e); color: var(--text-primary, #e9edf4); --_a2ui-text-color: var(--text-primary, #e9edf4); }
     .a2ui-button.a2ui-button-default:hover:not(:disabled) { background: var(--control-secondary-hover, #3b3b3b); }
-    .a2ui-button.a2ui-button-borderless { background: transparent; padding: 0 4px; color: #10b981; --_a2ui-text-color: #10b981; }
-    .a2ui-button.a2ui-button-borderless:hover:not(:disabled) { --_a2ui-text-color: #34d399; color: #34d399; }
-    .a2ui-button:focus-visible { outline: 2px solid rgba(16, 185, 129, 0.5); outline-offset: 2px; }`,
+    .a2ui-button.a2ui-button-borderless { background: transparent; padding: 0 4px; color: var(--text-primary, #e9edf4); --_a2ui-text-color: var(--text-primary, #e9edf4); }
+    .a2ui-button.a2ui-button-borderless:hover:not(:disabled) { --_a2ui-text-color: var(--text-secondary, #858b94); color: var(--text-secondary, #858b94); }
+    .a2ui-button:focus-visible { outline: 2px solid rgba(255, 255, 255, 0.5); outline-offset: 2px; }`,
   CheckBox: `
     ${TICK}
     .a2ui-checkbox-container { margin: 0; padding: 0; }
@@ -119,12 +122,12 @@ const STYLES = {
       font: inherit; font-size: 12px; font-weight: 600; transition: background 0.15s, color 0.15s;
     }
     .a2ui-chip:hover { background: var(--control-secondary-hover, #3b3b3b); }
-    .a2ui-chip.a2ui-chip-selected { background: rgba(16, 185, 129, 0.12); border-color: rgba(16, 185, 129, 0.35); color: #34d399; }`,
+    .a2ui-chip.a2ui-chip-selected { background: #fff; color: #0a0a0a; }`,
   Slider: `
     .a2ui-slider-label { ${LABEL} }
     .a2ui-slider-value { font-size: 12px; line-height: 16px; font-weight: 500; color: var(--text-primary, #e9edf4); font-variant-numeric: tabular-nums; }
     .a2ui-slider-container { padding: 0; margin: 0; }
-    .a2ui-slider { width: 100%; accent-color: #10b981; margin: 6px 0 0; }`,
+    .a2ui-slider { width: 100%; accent-color: #fff; margin: 6px 0 0; }`,
   Tabs: `
     .a2ui-tab-bar {
       display: inline-flex; gap: 2px; padding: 4px; border-radius: 12px; border: none;
@@ -137,12 +140,12 @@ const STYLES = {
     .a2ui-tab-button:hover { color: #fff; }
     .a2ui-tab-button.a2ui-tab-button-active { background: #2e2e2e; color: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3); border: none; }`,
   Card: `
-    .a2ui-card { border-radius: 12px; border: 1px solid var(--border-primary, #2e2e2e); background: var(--bg-primary, #070707); padding: 12px 14px; box-shadow: none; }`,
+    .a2ui-card { border-radius: 12px; border: none; background: var(--bg-primary, #070707); padding: 12px 14px; box-shadow: none; }`,
   Divider: `
     :host { --a2ui-divider-border: 1px solid var(--border-primary, #2e2e2e); }
     hr, .a2ui-divider { border: none; border-top: 1px solid var(--border-primary, #2e2e2e); margin: 4px 0; }`,
   Modal: `
-    .a2ui-modal-dialog { border-radius: 12px; border: 1px solid var(--border-primary, #2e2e2e); background: var(--bg-secondary, #141414); color: var(--text-primary, #e9edf4); box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55); }
+    .a2ui-modal-dialog { border-radius: 12px; border: none; background: var(--bg-secondary, #141414); color: var(--text-primary, #e9edf4); box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55); }
     .a2ui-modal-overlay { background: rgba(0, 0, 0, 0.6); }`,
 };
 

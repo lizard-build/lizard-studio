@@ -5001,7 +5001,7 @@ button.model-item:focus-visible, button.mode-item:focus-visible, button.branch-i
   /* Readable in a wide tab: at most 640px across; in the side panel it is the column's width. */
   max-width: 640px; box-sizing: border-box;
   margin: 8px 0; padding: 16px; border-radius: 12px;
-  background: var(--bg-secondary); border: 1px solid var(--border-primary);
+  background: var(--bg-secondary); border: none;
   color: var(--text-primary);
   font-family: var(--font-family); font-size: 14px; line-height: 20px;
   --a2ui-font-family: var(--font-family);
@@ -5018,29 +5018,29 @@ button.model-item:focus-visible, button.mode-item:focus-visible, button.branch-i
   --a2ui-color-on-surface: var(--text-primary);
   --a2ui-text-color-text: var(--text-primary);
   --a2ui-text-caption-color: var(--text-secondary);
-  --a2ui-color-primary: #10b981;
-  --a2ui-color-on-primary: #fff;
+  --a2ui-color-primary: #fff;
+  --a2ui-color-on-primary: #0a0a0a;
   --a2ui-color-border: var(--border-primary);
   --a2ui-border: 1px solid var(--border-primary);
   --a2ui-border-radius: 8px;
   /* No outside margins or list indents: content lines up with the block's edge. */
   --a2ui-card-margin: 0; --a2ui-card-padding: 12px 14px; --a2ui-list-padding: 0;
   --a2ui-image-border-radius: 8px; --a2ui-icon-size: 20px;
-  accent-color: #10b981;
+  accent-color: #fff;
 }
 .a2ui-block { min-width: 0; }
 .a2ui-body, .a2ui-root, .a2ui-root > a2ui-surface { min-width: 0; max-width: 100%; }
 .a2ui-root > a2ui-surface { display: block; }
 .a2ui-pending, .a2ui-loading { display: flex; align-items: center; gap: 8px; color: var(--text-secondary); font-size: 12px; }
 .a2ui-loading { padding: 2px 0; }
-.a2ui-spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid rgba(16, 185, 129, 0.25); border-top-color: #10b981; animation: cloud-spin 0.9s linear infinite; flex: 0 0 auto; }
+.a2ui-spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.2); border-top-color: #fff; animation: cloud-spin 0.9s linear infinite; flex: 0 0 auto; }
 .a2ui-errors.hidden { display: none; }
 .a2ui-error { margin-top: 8px; font-size: 12px; line-height: 16px; color: #f87171; }
 
 /* What an A2UI action sent, on the interface it came from (a2ui.js markSent). */
 .a2ui-sent { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border-primary); }
-.a2ui-sent-mark { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--border-primary); font-size: 12px; line-height: 16px; font-weight: 600; color: var(--text-secondary); }
-.a2ui-sent-mark svg { color: var(--control-primary); }
+.a2ui-sent-mark { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px; border-radius: 6px; background: rgba(255, 255, 255, 0.06); font-size: 12px; line-height: 16px; font-weight: 600; color: var(--text-secondary); }
+.a2ui-sent-mark svg { color: var(--text-primary); }
 .a2ui-sent-toggle { appearance: none; background: none; border: none; padding: 0; display: inline-flex; align-items: center; gap: 4px; font: inherit; font-size: 12px; line-height: 16px; color: var(--text-tertiary); cursor: pointer; }
 .a2ui-sent-toggle:hover { color: var(--text-primary); }
 .a2ui-sent-caret { transition: transform 0.15s; }
