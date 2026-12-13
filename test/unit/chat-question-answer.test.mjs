@@ -28,6 +28,8 @@ function setup() {
   const effects = { status: 0, dots: 0, saves: 0 };
   const scope = { el, ICON: () => '', activeId: null, connected: true, hostReady: true,
     els: {}, append: (chat, row) => chat.messagesEl.appendChild(row), buildBubble: text => el('div', '', text),
+    ensureAssistantBody(chat) { return chat.currentAssistantBody ||= chat.messagesEl.appendChild(el('div', 'assistant-body')); },
+    attachAssistantRow() {},
     paintPerm() {}, tabDotWaiting: () => false, renderTurnStatus() { effects.status++; }, noteWaitingAsk() {},
     touchChat() {}, scheduleWorkTray() {}, updateTabDots() { effects.dots++; }, savePrefs() { effects.saves++; }, resumeTurnIfIdle() {},
     closeToolGroup() {}, finalizeAssistant() {}, backgroundRestoring: true, sharedRendering: false,
@@ -42,6 +44,7 @@ function setup() {
   };
   vm.createContext(scope);
   vm.runInContext(section('  function userBubble(', '  // Click the message text') +
+    section('  function renderAskBlock(', '  // ---- consecutive tool-call') +
     section('  function parseAsyncQuestionAnswer(', '  // ---- context-size tracking') +
     section('  function endTurn(', '  // ---- attention chime') +
     section('  function onHostMessage(', '  function post(') +
@@ -103,7 +106,7 @@ test('an accepted plain-text reply from an older panel cannot leave its card sen
   p.scope.sendAsyncQuestionAnswer(p.chat, entry, 'finished?');
   p.scope.finishAsyncQuestionAnswer(p.chat, { requestId: 'reply-id', ok: true, startedTurn: true });
   assert.equal(entry.sending, false); assert.equal(entry.readOnly, true);
-  assert.match(entry.card.textContent, /Answer sent in chat/);
+  assert.ok(entry.card.classList.contains("ask-block"));
   assert.equal(p.chat.messagesEl.children.length, 2);
   assert.match(p.chat.messagesEl.children[1].textContent, /finished\?/);
   assert.equal(p.timers.size, 0);
@@ -134,7 +137,7 @@ test('connection loss unlocks a sending card without resending it', () => {
   assert.equal(p.requests.length, 1);
 });
 
-test('an accepted answer stays in its question card without a second user bubble', () => {
+test('an accepted answer replaces the picker with one record inside the assistant reply', () => {
   const { scope, chat, requests, ask } = setup();
   const entry = ask();
   entry.activate(0);
@@ -146,8 +149,10 @@ test('an accepted answer stays in its question card without a second user bubble
   assert.equal(chat.messagesEl.children.length, 1);
   assert.equal(entry.readOnly, true);
   assert.equal(chat.turnIndexCounter, 1);
+  assert.equal(entry.card.parentNode, chat.currentAssistantBody);
+  assert.ok(entry.card.classList.contains("ask-block"));
   assert.equal(entry.card.textContent.split('Да, по шаблону').length - 1, 1);
-  assert.match(entry.card.textContent, /Answer sent/);
+  assert.doesNotMatch(entry.card.textContent, /Answer sent/);
   scope.finishAsyncQuestionAnswer(chat, { requestId: 'reply-id', ok: true, startedTurn: true });
   assert.equal(chat.turnIndexCounter, 1);
 });
@@ -158,7 +163,7 @@ test('a failed submission stays retryable and does not create an answer bubble',
   scope.finishAsyncQuestionAnswer(chat, { requestId: 'reply-id', ok: false, error: 'offline' });
   assert.equal(entry.readOnly, false);
   assert.equal(entry.sending, false);
-  assert.equal(chat.messagesEl.children.length, 1);
+  assert.equal(chat.messagesEl.children.at(-1), entry.card);
   assert.match(entry.card.textContent, /offline/);
   assert.doesNotMatch(entry.card.textContent, /Answer sent/);
 });
@@ -181,7 +186,7 @@ test('saved replies merge into cards, including several questions and multiline 
   assert.equal(chat.messagesEl.children.length, 1);
   assert.match(entry.card.textContent, /One\nTwo/);
   assert.match(entry.card.textContent, /Three/);
-  assert.match(entry.card.textContent, /Answer sent/);
+  assert.doesNotMatch(entry.card.textContent, /Answer sent/);
 });
 
 test('an answer loaded before its older question stays visible until it can be merged', () => {
@@ -193,7 +198,7 @@ test('an answer loaded before its older question stays visible until it can be m
   assert.equal(row.parentNode, null);
   assert.equal(chat.asyncAnswerBubbles.size, 0);
   assert.match(entry.card.textContent, /Да, по шаблону/);
-  assert.match(entry.card.textContent, /Answer sent/);
+  assert.doesNotMatch(entry.card.textContent, /Answer sent/);
   assert.equal(olderPage.messagesEl.children.length, 1);
 });
 
@@ -249,7 +254,7 @@ test('Dismiss cannot race an answer waiting for host acknowledgement', () => {
   button.fire('click');
   assert.equal(entry.readOnly, false);
   scope.finishAsyncQuestionAnswer(chat, { requestId: 'reply-id', ok: true, startedTurn: true });
-  assert.match(entry.card.textContent, /Answer sent/);
+  assert.doesNotMatch(entry.card.textContent, /Answer sent/);
   assert.equal(requests.length, 1);
 });
 
@@ -308,6 +313,6 @@ test('a new task leaves answered cards intact and retires unanswered ones', () =
   scope.userBubble(chat, reply, null, { real: true, questionReplyId: 'question' });
   const pending = ask(chat, 'pending');
   scope.userBubble(chat, 'Move on to a new task', null, { real: true });
-  assert.match(answered.card.textContent, /Answer sent/);
+  assert.match(answered.card.textContent, /Да, по шаблону/);
   assert.match(pending.card.textContent, /No longer needed/);
 });

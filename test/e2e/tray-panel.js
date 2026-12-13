@@ -45,6 +45,10 @@ window.runTrayPanelTests = async function () {
     // A transcript stores one message as several lines under one id.
     { type: "assistant", timestamp: at(88), message: { id: "h3", content: [{ type: "thinking", thinking: "The fix holds." }] } },
     { type: "assistant", timestamp: at(90), message: { id: "h3", phase: "final_answer", content: [{ type: "text", text: "Fixed: the menu no longer rebuilds." }] } },
+    { type: "user", timestamp: at(91), message: { content: "Publish the fix" } },
+    { type: "async_question", questionId: "publish", readOnly: true, questions: [{ id: "0", question: "Publish now?" }] },
+    { type: "user", historyTurnId: "approval", historyItemId: "approved", message: { content: [{ type: "text", text: "Publish now?\nYes" }] } },
+    { type: "assistant", timestamp: at(98), message: { id: "published", phase: "final_answer", content: [{ type: "text", text: "Published." }] } },
     { type: "user", timestamp: at(100), message: { content: "And what is 2 + 2?" } },
     { type: "assistant", timestamp: at(102), message: { id: "h4", phase: "final_answer", content: [{ type: "text", text: "Four." }] } },
     // No answer mark, as on every Claude turn: a long reply, one saved note, a closing line.
@@ -59,6 +63,11 @@ window.runTrayPanelTests = async function () {
   await frame();
   const box = document.querySelector(".chat-messages:not(.hidden)");
   const rows = () => [...box.querySelectorAll(":scope > .msg-assistant")];
+  const published = rows().find((row) => row.textContent.includes("Published."));
+  const record = published.querySelector(".work-tray.collapsed .ask-block");
+  check("a saved answer folds into its turn, with no extra bubble or picker", record?.textContent.includes("Publish now?")
+    && record.querySelector(".ask-answer")?.textContent.includes("Yes") && !box.querySelector(".ask-card")
+    && box.textContent.split("Publish now?").length === 2 && !box.textContent.includes("Answer sent"));
   const fixed = rows().find((row) => row.textContent.includes("Fixed: the menu"));
   const tray = fixed && fixed.querySelector(".work-tray");
   check("a finished turn from history folds its work", !!tray && tray.classList.contains("collapsed"));

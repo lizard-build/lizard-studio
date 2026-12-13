@@ -27,7 +27,7 @@ window.runHistoryPanelTests = async function () {
   const answer = t.posted("prompt").at(-1);
   check("a restored picker targets its owning chat", answer?.id === "history-a" && answer.text === "Restored question?\nKeep it");
   t.emit({ type: "promptResult", id: "history-a", requestId: answer.promptRequestId, ok: true, startedTurn: true });
-  check("the owning chat receives the answer receipt", question.textContent.includes("Answer sent"));
+  check("the owning chat receives the answer receipt", !question.isConnected && box.querySelector(".assistant-body .ask-answer")?.textContent.includes("Keep it"));
   check("opening does not eagerly download older pages", t.posted("loadTranscript").length === 1);
   box.scrollTop = 20;
   box.dispatchEvent(new Event("scroll"));

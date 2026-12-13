@@ -933,8 +933,7 @@
     // A restored permission can arrive before the transcript. Keep its controls
     // below incoming messages so loading history cannot scroll them out of view.
     if (!(opts && opts.raw) && !node.classList.contains("perm-card")) {
-      const pending = [...chat.permCards.values()].find((entry) => entry.card.parentNode === chat.messagesEl);
-      if (pending) anchor = pending.card;
+      if (chat.permCards.size || chat.asyncQuestions?.size) anchor = chat.messagesEl.querySelector(":scope > .perm-card");
     }
     if (!anchor && !(opts && opts.raw) && Array.isArray(chat.queue)) {
       const pending = chat.queue.find((e) => e.el && e.el.parentNode === chat.messagesEl);
@@ -2507,7 +2506,7 @@
       return row;
     }
     const questionReply = chat.harness === "codex" && !attachments?.length && !opts?.contexts?.length
-      && (opts?.questionReplyId || opts?.replayQuestionReply);
+      && (opts?.questionReplyId || (opts?.replayQuestionReply && text?.includes("\n")));
     if (questionReply) {
       const entry = mergeAsyncQuestionAnswer(chat, text, opts.questionReplyId);
       if (entry) {
@@ -3746,7 +3745,7 @@
     let out = "";
     for (const child of body.children) {
       if (!child.classList) continue;
-      if (child.classList.contains("tool-card") || child.classList.contains("tool-group") || child.classList.contains("work-tray") || child.classList.contains("msg-footer")) continue;
+      if (child.classList.contains("tool-card") || child.classList.contains("tool-group") || child.classList.contains("work-tray") || child.classList.contains("ask-block") || child.classList.contains("msg-footer")) continue;
       const t = child.innerText || child.textContent || "";
       if (t) out += (out ? "\n" : "") + t;
     }
@@ -3756,7 +3755,7 @@
   function hasAssistantProse(body) {
     for (const child of body.children) {
       if (!child.classList) continue;
-      if (child.classList.contains("tool-card") || child.classList.contains("tool-group") || child.classList.contains("work-tray") || child.classList.contains("msg-footer")) continue;
+      if (child.classList.contains("tool-card") || child.classList.contains("tool-group") || child.classList.contains("work-tray") || child.classList.contains("ask-block") || child.classList.contains("msg-footer")) continue;
       if (child.textContent.trim()) return true;
     }
     return false;
@@ -4195,26 +4194,31 @@
     // Asking the user ends the tool run — the block sits between group folds.
     closeToolGroup(chat);
     const card = el("div", "ask-block");
+    const slots = renderAskBlock(card, "Claude asked", questions, (q) => q.question);
+    body.appendChild(card);
+    chat.toolCards.set(block.id, { ask: true, card, slots, name: block.name });
+    if (chat.id === activeId && atBottom(chat)) scrollToBottom(chat);
+    return true;
+  }
+
+  // Claude keys answers by question text. ChatGPT uses ids and may repeat a title.
+  function renderAskBlock(card, title, questions, key) {
+    card.textContent = "";
     const head = el("div", "ask-block-head");
     const ic = el("span", "ask-block-ic");
     ic.innerHTML = ICON("chat", 14);
     head.appendChild(ic);
-    head.appendChild(el("span", null, "Claude asked"));
+    head.appendChild(el("span", null, title));
     card.appendChild(head);
-    // Answer lines attach to their question's item — keyed by question text,
-    // which is also how the result encodes them.
     const slots = new Map();
     for (const q of questions) {
       const item = el("div", "ask-block-item");
       if (q.header) item.appendChild(el("div", "ask-tag", q.header));
       item.appendChild(el("div", "ask-block-q", q.question));
       card.appendChild(item);
-      slots.set(q.question, item);
+      slots.set(key(q), item);
     }
-    body.appendChild(card);
-    chat.toolCards.set(block.id, { ask: true, card, slots, name: block.name });
-    if (chat.id === activeId && atBottom(chat)) scrollToBottom(chat);
-    return true;
+    return slots;
   }
 
   // The result reads `Your questions have been answered: "Q"="A", … . You can
@@ -5465,7 +5469,7 @@
     userBubble(chat, entry.sentText, null, { real: !!msg.startedTurn, questionReplyId: entry.questionId });
     // Older panels sent plain composer text as a question reply. The user
     // bubble may not match the card's format, but this receipt still ends it.
-    if (!entry.readOnly) entry.complete("Answer sent in chat");
+    if (!entry.readOnly) entry.complete();
     chat.codexHasSubmittedTurn = true;
     chat.empty = false;
     touchChat(chat);
@@ -5732,35 +5736,42 @@
         retry.appendChild(button);
       }
     };
-    entry.complete = (status) => {
-      entry.setSending(false);
-      entry.readOnly = true;
-      if (dismissButton) dismissButton.hidden = true;
-      if (msg.async) titleLabel.textContent = "ChatGPT asked";
-      body.textContent = "";
-      step.textContent = "";
-      for (const q of questions) {
-        body.appendChild(el("div", "ask-question", q.question));
-        const answer = answers[q.id];
-        if (answer) body.appendChild(el("div", "ask-opt-title", answer));
-        else for (const option of q.options || []) body.appendChild(el("div", "ask-opt-desc", option.label));
-      }
-      hint.textContent = status;
-      hint.removeAttribute("role");
-      renderTurnStatus(chat);
-      updateTabDots();
-    };
-    entry.applyAnswer = (values, text) => {
-      Object.assign(answers, values);
-      entry.answerText = text;
-      entry.complete("Answer sent");
-    };
     const wasWaiting = tabDotWaiting(chat);
-    if (msg.async) chat.asyncQuestions.set(requestId, entry);
-    else chat.permCards.set(requestId, entry);
+    if (msg.async) {
+      // Keep a place in the work at the time of the question. The picker stays
+      // at the bottom while we wait, even if the turn finishes or folds first.
+      const questionBlock = el("div", "ask-block hidden");
+      const host = ensureAssistantBody(mountChat, requestId);
+      closeToolGroup(mountChat);
+      host.appendChild(questionBlock);
+      attachAssistantRow(mountChat, host);
+      entry.complete = (status) => {
+        entry.setSending(false);
+        entry.readOnly = true;
+        dismissButton.hidden = true;
+        card.remove();
+        entry.card = questionBlock;
+        questionBlock.classList.remove("hidden");
+        const slots = renderAskBlock(questionBlock, "ChatGPT asked", questions, (q) => q.id);
+        for (const q of questions) {
+          if (entry.answerText && answers[q.id]) slots.get(q.id).appendChild(askAnswerLine(answers[q.id]));
+        }
+        if (status) questionBlock.appendChild(el("div", "ask-dismissed", status));
+        renderTurnStatus(chat);
+        updateTabDots();
+      };
+      entry.applyAnswer = (values, text) => {
+        Object.assign(answers, values);
+        entry.answerText = text;
+        entry.complete();
+      };
+      chat.asyncQuestions.set(requestId, entry);
+    } else chat.permCards.set(requestId, entry);
     if (entry.readOnly) entry.complete("Earlier question");
-    else renderQuestion();
-    append(mountChat, card);
+    else {
+      renderQuestion();
+      append(mountChat, card);
+    }
     renderTurnStatus(chat);
     if (!entry.readOnly && !mountChat.historyPage) noteWaitingAsk(chat, wasWaiting);
     if (chat.id === activeId && !mountChat.historyPage) {
@@ -7448,7 +7459,7 @@
           const raw = typeof content === "string" ? content : (content || []).filter((part) => part.type === "text").map((part) => part.text).join("\n");
           const text = raw.replace(CTX_MARK_RE, "").trim();
           if (text || ev.hasAttachments) chat.replayTurnStart = Date.parse(ev.timestamp) || 0;
-          if (text || ev.hasAttachments) userBubble(chat, text, ev.attachments, { real: true,
+          if (text || ev.hasAttachments) userBubble(chat, text, ev.attachments, { real: true, replayQuestionReply: !ev.hasAttachments,
             turnId: ev.historyTurnId, itemId: ev.historyItemId, hasAttachments: ev.hasAttachments });
           continue;
         }

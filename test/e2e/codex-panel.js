@@ -104,7 +104,7 @@ window.runCodexPanelTests = async function () {
   ack(false, { error: "Try again" });
   check("rejected answers stay in the picker", card().textContent.includes("Try again") && !card().querySelector("button:not([hidden])").disabled);
   card().querySelector(".ask-opt").click(); ack(true);
-  check("accepted answers leave a question record", card().textContent.includes("Answer sent") && !card().querySelector("button:not([hidden])"));
+  check("accepted answers leave a question record", !card() && document.querySelector(".assistant-body .ask-answer")?.textContent.includes("Текущее потребление CPU/RAM"));
 
   ask("async-free", [{ id: "0", question: "Details?", options: [] }]);
   event({ type: "result", subtype: "success", usage: {} });
@@ -128,7 +128,7 @@ window.runCodexPanelTests = async function () {
   document.querySelector(".msg-user.queued .queued-cancel").click();
 
   emit({ type: "transcript", id: "audit-a", events: [{ type: "async_question", questionId: "old-question", readOnly: true, questions: [{ id: "0", question: "Earlier?", options: [{ label: "A" }] }] }] });
-  check("answered history questions have no active controls", card().textContent.includes("Earlier?") && !card().querySelector("button:not([hidden])"));
+  check("answered history questions have no active controls", [...document.querySelectorAll(".ask-block")].some((n) => n.textContent.includes("Earlier?") && !n.querySelector("button")));
   emit({ type: "transcript", id: "audit-a", events: [{ type: "async_question", questionId: "restored-question", readOnly: false, questions: [{ id: "0", question: "Still open?", options: [{ label: "B" }] }] }] });
   card().querySelector(".ask-opt").click();
   check("restored unanswered questions reply to the real chat", t.posted("prompt").at(-1).id === "audit-a" && t.posted("prompt").at(-1).text === "Still open?\nB");
@@ -161,8 +161,9 @@ window.runCodexPanelTests = async function () {
   const bgBefore = t.posted("prompt").length;
   emit({ type: "promptResult", id: "audit-b", requestId: "wrong", ok: true });
   check("another chat cannot resolve this question", !!card().querySelector("button:not([hidden])") && t.posted("prompt").length === bgBefore);
-  keyOn(card(), "Escape");
-  check("dismissing an async question does not interrupt Codex", card().textContent.includes("Dismissed") && t.posted("interrupt").length === 0);
+  const dismissed = card();
+  keyOn(dismissed, "Escape");
+  check("dismissing an async question does not interrupt Codex", !dismissed.isConnected && [...document.querySelectorAll(".ask-block .ask-dismissed")].some((n) => n.textContent === "Dismissed") && t.posted("interrupt").length === 0);
   ask("async-disconnect");
   card().querySelector(".ask-opt").click();
   t.disconnect();
