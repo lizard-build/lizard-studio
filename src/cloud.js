@@ -353,7 +353,7 @@
   // What the account's plan lets a Studio sandbox be, from GET /api/sandboxes/limits (the same
   // rules the platform's create applies): Enterprise has no tier limits, the trial runs only the
   // sizes in sizeLimits, other tiers cap one sandbox at maxSandboxCpus and all of them at vcpu.
-  const TIER_LABELS = { trial: "Pro trial", pro: "Pro", pro_99: "Pro 5x", pro_499: "Pro 20x", topup: "Pay as you go", scale: "Pay as you go", enterprise: "Enterprise" };
+  const TIER_LABELS = { trial: "Pro trial", pro: "Pro", pro_99: "Pro 5x", pro_199: "Pro 10x", pro_499: "Pro 25x", topup: "Pay as you go", scale: "Pay as you go", enterprise: "Enterprise" };
   // `sub` is GET /api/billing/subscription (null when it could not be read): it says whether the
   // account has a plan at all. A token from this OAuth app can read it but not open Checkout, so
   // starting a trial or Pro happens on lizard.build (BILLING_URL) and Studio reads the plan again.
