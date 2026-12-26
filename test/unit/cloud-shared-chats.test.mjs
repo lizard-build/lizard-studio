@@ -1,4 +1,4 @@
-// A host several apps use at once (Lizard Bot's: the Mac app and phones) says `shared`: each app
+// A host several apps use at once (Lizard Crew's: the Mac app and phones) says `shared`: each app
 // adds the chats made on the others to its history (cloudSessions), once each (2026-12-09).
 import test from "node:test";
 import assert from "node:assert/strict";

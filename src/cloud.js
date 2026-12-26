@@ -13,7 +13,7 @@
   const API = "https://lizard.build";
   const CLIENT_ID = "https://lizard.build/studio/oauth/client.json";
   const REGION = "us-east-1";
-  // Another app on this panel runs its own cloud with it (Lizard Bot, the Mac app): it sets
+  // Another app on this panel runs its own cloud with it (Lizard Crew, the Mac app): it sets
   // globalThis.__STUDIO_CLOUD__ before this file loads. Unset, everything is Lizard Studio's.
   //   name, volume       workspace and project name, volume name
   //   image(api)         async, the create body's image: { template } or { snapshotId }
@@ -634,8 +634,8 @@
         clearTimeout(late);
         if (!opened) { reject(new CloudError("Can't reach the Studio bridge.", "BRIDGE_UNREACHABLE")); return; }
         if (ev.code === 4009) {
-          // Bridge v6 names Lizard Bot (the Mac app) when it took over.
-          saveState({ takenOver: Date.now(), takenBy: /Lizard Bot/.test(ev.reason || "") ? "mac" : "browser" });
+          // Bridge v6 names Lizard Crew (the Mac app; Lizard Bot until 2026-12-27) when it took over.
+          saveState({ takenOver: Date.now(), takenBy: /Lizard (Bot|Crew)/.test(ev.reason || "") ? "mac" : "browser" });
           setStatus({ phase: "takenOver" });
           fail("Lizard Studio opened the cloud in another browser window.");
           return;
@@ -674,7 +674,7 @@
     return port;
   }
   const idleMinutes = () => (Number.isFinite(state.idleMinutes) ? state.idleMinutes : 30);
-  // A host several apps use at once (Lizard Bot's: the Mac app and phones) says `shared` in its
+  // A host several apps use at once (Lizard Crew's: the Mac app and phones) says `shared` in its
   // cloudHello: each app adds the chats made on the others to its history (cloudSessions).
   const syncsChats = (hello) => !!hello?.shared;
   // Failures worth retrying without telling the user (cloudPort), and how many in a row so far.

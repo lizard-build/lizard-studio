@@ -1,4 +1,4 @@
-// Another app runs its own cloud with cloud.js (Lizard Bot, the Mac app, 2026-12-09):
+// Another app runs its own cloud with cloud.js (Lizard Crew, the Mac app, 2026-12-09):
 // globalThis.__STUDIO_CLOUD__ names its project, volume, image and bridge. And an OAuth sign-in
 // that Lizard refuses a session key (SESSION_REQUIRED) still creates the sandbox, without it.
 import test from "node:test";
@@ -50,7 +50,7 @@ function load(config, { sessionRequired = false } = {}) {
 
 test("another app's cloud: its project, volume, image, metadata and bridge address", async () => {
   const config = {
-    name: "Lizard Bot", volume: "bot-data", bridgePort: 8790, bridgePath: "/bot", client: "mac", hostLabel: "Lizard Bot host",
+    name: "Lizard Crew", volume: "bot-data", bridgePort: 8790, bridgePath: "/bot", client: "mac", hostLabel: "Lizard Crew host",
     metadata: { lizardBot: "host" }, image: async () => ({ snapshotId: "snap-1" }),
     setupScript: async (id) => `echo setup ${id}`,
   };
@@ -62,7 +62,7 @@ test("another app's cloud: its project, volume, image, metadata and bridge addre
   assert.equal(create.body.template, undefined);
   assert.equal(create.body.volumeName, "bot-data");
   assert.deepEqual(create.body.metadata, { lizardBot: "host" });
-  assert.equal(calls.find((c) => c.path === "/api/workspaces" && c.method === "POST").body.name, "Lizard Bot");
+  assert.equal(calls.find((c) => c.path === "/api/workspaces" && c.method === "POST").body.name, "Lizard Crew");
   assert.ok(calls.some((c) => c.path === "/api/sandboxes/sb1/expose/8790"));
   assert.deepEqual(calls.find((c) => c.path === "/api/sandboxes/sb1/exec").body.cmd, ["bash", "-c", "echo setup sb1"]);
 });

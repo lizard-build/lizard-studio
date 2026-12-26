@@ -539,7 +539,7 @@
   let cloudGate = null;
   // Whether this computer has the helper. With a Lizard sign-in and no helper, the cloud answers
   // for the host (its `ready` carries where: "cloud") and every new chat runs there.
-  // An app whose chats all run in its cloud (Lizard Bot, the Mac app; cloud.js __STUDIO_CLOUD__):
+  // An app whose chats all run in its cloud (Lizard Crew, the Mac app; cloud.js __STUDIO_CLOUD__):
   // no helper on this computer, every chat in the cloud, no place to pick.
   const CLOUD_ONLY = !!globalThis.__STUDIO_CLOUD__?.cloudOnly;
   let localHelper = !CLOUD_ONLY;
