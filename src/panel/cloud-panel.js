@@ -139,7 +139,7 @@
   const sizeInfo = (id) => (state.sizes || {})[id] || { label: id, cpus: "", memoryGb: "", perHour: 0 };
   const sizeSpec = (id) => { const z = sizeInfo(id); return `${z.cpus} vCPU · ${z.memoryGb} GB`; };
   const price = (id) => { const p = sizeInfo(id).perHour; return p ? `$${p >= 0.1 ? p.toFixed(2) : p.toFixed(3)}/h` : ""; };
-  // An app whose chats all run in its cloud (cloud.js __STUDIO_CLOUD__.cloudOnly, Lizard Bot):
+  // An app whose chats all run in its cloud (cloud.js __STUDIO_CLOUD__.cloudOnly, Lizard Crew):
   // nothing to install on this computer, so the cloud's screens show even before sign-in.
   const CLOUD_ONLY = !!globalThis.__STUDIO_CLOUD__?.cloudOnly;
   const dashboardURL = () => state.workspaceSlug && state.projectSlug ? `https://lizard.build/${state.workspaceSlug}/${state.projectSlug}` : "https://lizard.build";
@@ -264,7 +264,7 @@
     }
     if (phase === "takenOver" || state.takenOver) {
       content.appendChild(card("Cloud chats are open elsewhere", state.takenBy === "mac"
-        ? "Lizard Bot on your Mac took over your cloud sandbox. Take it back to continue here."
+        ? "Lizard Crew on your Mac took over your cloud sandbox. Take it back to continue here."
         : "Another browser window took over your cloud sandbox. Take it back to continue here."));
       actions.append(button("cloud-btn", "Take back", (e) => run("takeBack", {}, e.currentTarget)), useLocal());
       return;
@@ -441,7 +441,7 @@
     const sb = section("Sandbox");
     const phase = status.phase;
     const statusText = phase === "connected" ? "Running" : phase === "paused" ? "Paused" : phase === "waking" ? "Waking" : phase === "setup" ? "Setting up"
-      : phase === "error" ? "Error" : phase === "takenOver" ? (state.takenBy === "mac" ? "In Lizard Bot" : "In another window") : state.sandboxId ? "Not connected" : "Not created yet";
+      : phase === "error" ? "Error" : phase === "takenOver" ? (state.takenBy === "mac" ? "In Lizard Crew" : "In another window") : state.sandboxId ? "Not connected" : "Not created yet";
     const st = h("span", "settings-kv-status");
     st.append(h("span", "settings-kv-dot" + (phase === "connected" ? " ok" : "")), document.createTextNode(statusText));
     kv(sb, "Status", st);
