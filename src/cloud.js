@@ -19,6 +19,8 @@
   //   image(api)         async, the create body's image: { template } or { snapshotId }
   //   setupScript(id, api, call)  async, the script that installs and starts its host (@@KEY@@)
   //   bridgePort, bridgePath, client, hostLabel, metadata
+  //   renewAlone(renew)          runs renew(saved) while no other page renews the sign-in they share;
+  //                              saved is the sign-in as it is stored by then
   //   cloudOnly, signInText, browserLabel   the panel's place chip, first screen and texts (cloud-panel.js)
   const CONFIG = globalThis.__STUDIO_CLOUD__ || {};
   const NAME = CONFIG.name || globalThis.__STUDIO_CLOUD_NAME__ || "Lizard Studio";
@@ -129,6 +131,7 @@
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams(form).toString(),
+      signal: AbortSignal.timeout(30000),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.access_token) {
@@ -234,9 +237,19 @@
       throw new CloudError("Your Lizard sign-in expired. Sign in again.", "SIGNED_OUT", 401);
     }
     if (!refreshing) {
-      const used = auth.refreshToken;
-      refreshing = tokenRequest({ grant_type: "refresh_token", refresh_token: used, client_id: CLIENT_ID })
-        .then((next) => saveAuth({ ...next, refreshToken: next.refreshToken || used }))
+      const had = auth.accessToken;
+      const renew = async (saved = auth) => {
+        // Another page renewed it, or signed out, before this one's turn.
+        if (saved?.accessToken !== had) {
+          await saveAuth(saved);
+          if (!saved?.refreshToken) throw new CloudError("Signed out.", "SIGNED_OUT", 401);
+          if (saved.expiresAt - 60000 > Date.now()) return;
+        }
+        const used = auth.refreshToken;
+        const next = await tokenRequest({ grant_type: "refresh_token", refresh_token: used, client_id: CLIENT_ID });
+        await saveAuth({ ...next, refreshToken: next.refreshToken || used });
+      };
+      refreshing = (CONFIG.renewAlone ? CONFIG.renewAlone(renew) : renew())
         .catch(async (e) => {
           if (e.status === 400 || e.status === 401) {
             await saveAuth(null);
